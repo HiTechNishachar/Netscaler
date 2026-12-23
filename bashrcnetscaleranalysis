@@ -2604,7 +2604,7 @@ nstriage() {
 
     local SC_WARN=()
 
-    local _step() {
+     _step() {
 
         printf "\r\033[K\033[36m[nstriage %s]\033[0m %s (%ds)..." "$1" "$2" "$((SECONDS - t_start))" >/dev/tty
 
