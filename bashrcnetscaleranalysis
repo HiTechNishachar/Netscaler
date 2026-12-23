@@ -1,580 +1,2541 @@
 # ====================================================================
+
 # MAGICAL MASTER BASHRC: NETSCALER (ADC, ADM, BLX) LOG ANALYSIS
+
 # ====================================================================
 
+
+
 # --------------------------------------------------------------------
+
+# 0. SILENT BACKGROUND FIXES & FREEBSD SHELL TUNING (AUTOMATIC)
+
+# --------------------------------------------------------------------
+
+# Interactive shell guard (prevents nsusage from breaking scp/sftp/rsync)
+
+case $- in *i*) ;; *) return 0 ;; esac
+
+
+
+# Silent capability probe
+
+_have() { command -v "$1" >/dev/null 2>&1; }
+
+
+
+# FreeBSD environment & colors
+
+export BLOCKSIZE=K
+
+export CLICOLOR=1
+
+export LSCOLORS='ExGxFxdxCxDxDxhbadExEx'
+
+export LESS='-R -M -i'
+
+export LESSHISTFILE=-
+
+
+
+# History & Readline upgrades (Up/Down arrow prefix search + live sync)
+
+export HISTSIZE=50000
+
+export HISTFILESIZE=100000
+
+export HISTCONTROL=ignoreboth:erasedups
+
+export HISTTIMEFORMAT='%F %T  '
+
+export HISTIGNORE='ls:ll:la:lt:h:c:clear:pwd:cd:cd ..:..:bg:fg:exit'
+
+shopt -s histappend cmdhist checkwinsize cdspell dirspell globstar extglob \
+
+         no_empty_cmd_completion hostcomplete 2>/dev/null
+
+
+
+bind 'set bell-style visible'            2>/dev/null
+
+bind 'set completion-ignore-case on'     2>/dev/null
+
+bind 'set show-all-if-ambiguous on'      2>/dev/null
+
+bind 'set colored-stats on'              2>/dev/null
+
+bind 'set visible-stats on'              2>/dev/null
+
+bind 'set mark-symlinked-directories on' 2>/dev/null
+
+bind '"\e[A": history-search-backward'   2>/dev/null
+
+bind '"\e[B": history-search-forward'    2>/dev/null
+
+bind '"\e[1;5C": forward-word'           2>/dev/null
+
+bind '"\e[1;5D": backward-word'          2>/dev/null
+
+stty -ixon 2>/dev/null
+
+
+
+# FreeBSD checksum equivalents & colored grep
+
+alias md5sum='md5 -r'
+
+alias sha1sum='sha1 -r'
+
+alias sha256sum='sha256 -r'
+
+alias grep='grep --color=auto'
+
+alias egrep='egrep --color=auto'
+
+alias fgrep='fgrep --color=auto'
+
+if diff --color=auto /dev/null /dev/null >/dev/null 2>&1; then
+
+    alias diff='diff --color=auto'
+
+fi
+
+
+
+# --------------------------------------------------------------------
+
 # 1. NAVIGATION & ALIASES
+
 # --------------------------------------------------------------------
+
 alias ll='ls -lah'
+
 alias lr='ls -lahR'
+
 alias llr="find . -print | sed -e 's;[^/]*/;|____;g;s;____|; |;g'"
+
 alias ..='cd ..'
+
 alias ...='cd ../..'
+
 alias csh='source ~/.bashrc'
 
+
+
 # --------------------------------------------------------------------
-# 2. SYSTEM DASHBOARD & TOPOLOGY
+
+# 2. SYSTEM DASHBOARD, TOPOLOGY & OBJECT INVENTORY
+
 # --------------------------------------------------------------------
+
 sysinfo() {
+
     echo -e "\n\e[1m=======================================================================\e[0m"
+
     echo -e "\e[1m  SYSTEM INFORMATION DASHBOARD \e[0m"
+
     echo -e "\e[1m=======================================================================\e[0m"
-    
+
+
+
     local ADM_VER=$(find . -path "*/mps/version.conf" 2>/dev/null | head -n 1)
+
     local AGENT_VER=$(find . -path "*/var/mps/nstelemetry/version.conf" 2>/dev/null | head -n 1)
+
     local UNAME=$(find . -name "uname-a.out" 2>/dev/null | head -n 1)
-    
+
+
+
     if [ -n "$ADM_VER" ]; then
+
         echo "[Type]     : NetScaler Console (ADM)"
+
         echo "[Version]  : $(cat "$ADM_VER" 2>/dev/null | tr -d '\r')"
+
     elif [ -n "$AGENT_VER" ]; then
+
         echo "[Type]     : NetScaler Console Agent"
+
         echo "[Version]  : $(cat "$AGENT_VER" 2>/dev/null | tr -d '\r')"
+
     else
+
         # 1. Determine OS (FreeBSD vs BLX)
+
         local HW_TYPE="Unknown form factor"
+
         local IS_BLX=0
+
         if [ -n "$UNAME" ] && grep -qi "Linux" "$UNAME" 2>/dev/null; then
+
             IS_BLX=1
+
             HW_TYPE="BLX"
+
         fi
 
-        # 2. Identify the Hardware Platform (VPX, MPX, SDX) & 3. Serial Number
+
+
+        # 2. Identify Hardware Platform (VPX, MPX, SDX) & 3. Serial Number
+
         local PLATFORM="Unknown Platform"
+
         local SERIAL_NUM=""
+
         local DMI=$(find . -name "dmidecode.out" 2>/dev/null | head -n 1)
 
+
+
         if [ $IS_BLX -eq 1 ]; then
+
             PLATFORM="Linux BareMetal"
+
         elif [ -n "$DMI" ]; then
+
             local PROD_NAME=$(grep -iA 4 "System Information" "$DMI" 2>/dev/null | grep -i "Product Name:" | cut -d ':' -f 2 | xargs)
+
             local MANUF=$(grep -iA 4 "System Information" "$DMI" 2>/dev/null | grep -i "Manufacturer:" | cut -d ':' -f 2 | xargs)
-            
+
+
+
             if echo "$PROD_NAME$MANUF" | grep -qiE "Amazon|Microsoft|VMware|Virtual|HVM|KVM|Xen"; then
+
                 HW_TYPE="VPX"
+
             elif echo "$PROD_NAME" | grep -qi "SDX"; then
+
                 HW_TYPE="SDX"
+
             elif echo "$PROD_NAME" | grep -qi "MPX"; then
+
                 HW_TYPE="MPX"
+
             elif [ -n "$PROD_NAME" ]; then
+
                 HW_TYPE="ADC Hardware"
+
             fi
-            
+
+
+
             [ -n "$PROD_NAME" ] && PLATFORM="$PROD_NAME"
+
             [ -n "$MANUF" ] && PLATFORM="$PLATFORM ($MANUF)"
 
+
+
             SERIAL_NUM=$(grep -i "Serial Number" "$DMI" 2>/dev/null | head -n 1 | cut -d ':' -f 2 | xargs)
+
         fi
+
+
 
         # 4. Extract Host ID (For Licensing)
+
         local HOST_ID=""
+
         local IFCONF=$(find . -name "ifconfig-a.out" 2>/dev/null | head -n 1)
+
         if [ -n "$IFCONF" ]; then
+
             HOST_ID=$(grep -i "ether" "$IFCONF" 2>/dev/null | head -n 1 | awk '{print $2}' | sed 's/://g' | xargs | tr 'a-z' 'A-Z')
+
         fi
+
+
 
         # 5. Find NetScaler Firmware Version
+
         local ADC_VER=""
+
         local ADC_CONF=$(find . -type f -name "ns.conf" 2>/dev/null | grep "/nsconfig/ns.conf" | head -n 1)
+
         if [ -n "$ADC_CONF" ]; then
+
             ADC_VER=$(head -n 2 "$ADC_CONF" 2>/dev/null | grep -iE "^#.*(NS|BLX|NetScaler).*Build" | head -n 1 | tr -d '#\r' | xargs)
+
         fi
 
-        # Output the extracted ADC details
+
+
         echo "[Type]     : NetScaler $HW_TYPE"
+
         echo "[Version]  : ${ADC_VER:-Version not found in ns.conf}"
+
         echo "[Platform] : $PLATFORM"
+
         [ -n "$SERIAL_NUM" ] && echo "[Serial]   : $SERIAL_NUM"
+
         [ -n "$HOST_ID" ] && echo "[Host ID]  : $HOST_ID"
+
     fi
-    
+
+
+
     # Extract HA State
+
     local HA_STATE=""
+
     local SHOWCMDS=$(find . -name "showcmds.txt" 2>/dev/null | head -n 1)
+
     if [ -n "$SHOWCMDS" ]; then
+
         HA_STATE=$(grep -iA 5 "show ha node" "$SHOWCMDS" 2>/dev/null | grep -i "Master State:" | head -n 1 | cut -d ':' -f 2 | tr -d '\r' | xargs)
+
     fi
+
     if [ -z "$HA_STATE" ]; then
+
         HA_STATE=$(find . -type f -name "show_ha.txt" -exec grep -iE "^Node State" {} + 2>/dev/null | head -n 1 | cut -d ':' -f 2 | tr -d '\r' | xargs)
+
     fi
+
     [ -n "$HA_STATE" ] && echo "[HA State] : $HA_STATE"
 
+
+
     local UPTIME=$(find . -name "uptime.out" 2>/dev/null | head -n 1)
+
     [ -n "$UNAME" ] && echo "[Kernel]   : $(cat "$UNAME" 2>/dev/null | tr -d '\r')"
+
     [ -n "$UPTIME" ] && echo "[Uptime]   : $(cat "$UPTIME" 2>/dev/null | tr -d '\r')"
+
     echo "-----------------------------------------------------------------------"
-    
+
+
+
     local SYSCTL=$(find . -name "sysctl-a.out" 2>/dev/null | head -n 1)
+
     if [ -n "$SYSCTL" ]; then
+
         local mem=$(grep -i "hw.physmem" "$SYSCTL" 2>/dev/null | grep -o '[0-9]*' | head -n 1)
+
         [ -n "$mem" ] && [ "$mem" -gt 0 ] && echo "[Memory]   : ~$(( mem / 1024 / 1024 / 1024 )) GB allocated"
+
         local cpu=$(grep -i "hw.ncpu" "$SYSCTL" 2>/dev/null | grep -o '[0-9]*' | head -n 1)
+
         [ -n "$cpu" ] && echo "[CPUs]     : $cpu allocated"
+
     fi
+
     echo -e "\e[1m=======================================================================\e[0m"
+
 }
+
+
 
 nsips() {
-    echo -e "\\n\\e[1m=== [NETSCALER TOPOLOGY & IPs] ===\\e[0m"
+
+    local MODE="all"
+
+    local FILTER=""
+
+
+
+    case "$1" in
+
+        -v|--vips)      MODE="vips";      FILTER="$2" ;;
+
+        -s|--snips)     MODE="snips";     FILTER="$2" ;;
+
+        -w|--wireshark) MODE="wireshark"; FILTER="$2" ;;
+
+        -h|--help)
+
+            echo "Usage:"
+
+            echo "  nsips                   -> Full topology (NSIP/SNIPs, VIPs with IP:Port, Backend Servers)"
+
+            echo "  nsips <name_or_ip>      -> Trace full flow (CS -> LB/VPN -> Service/SG -> Backend IPs) + Wireshark filter"
+
+            echo "  nsips -v [filter]       -> List only Virtual Servers (optional filter by name, type, or IP)"
+
+            echo "  nsips -s                -> Show NSIP, SNIPs, VLAN bindings, netProfiles, and static routes"
+
+            echo "  nsips -w <name_or_ip>   -> Print ONLY a copy-paste Wireshark filter for the matching VIP/app"
+
+            return 0
+
+            ;;
+
+        "") MODE="all" ;;
+
+        *)  MODE="trace"; FILTER="$1" ;;
+
+    esac
+
+
+
     local CONF=$(find . -name "ns.conf" -path "*/nsconfig/ns.conf" 2>/dev/null | head -n 1)
-    if [ -n "$CONF" ]; then
-        echo -e "\\e[90m[NSIP & SNIPs (Management & Backend Routing)]:\\e[0m"
-        grep -iE "^add ns ip " "$CONF" | awk '{print "  - " $4 " (Mask: " $5 ")"}' | sort -u
-        echo -e "\\n\\e[90m[Virtual Servers / VIPs (Frontend)]:\\e[0m"
-        grep -iE "^add (lb|cs|vpn) vserver " "$CONF" | awk '{print "  - " $4 " [" $2 " / " $3 "] -> " $5}' | sort -u
-        echo -e "\\n\\e[90m[Backend Services / Servers]:\\e[0m"
-        grep -iE "^add server " "$CONF" | awk '{print "  - " $3 " -> " $4}' | sort -u
-    else
+
+    if [ -z "$CONF" ]; then
+
         echo " -> ns.conf not found. Falling back to raw ifconfig..."
+
         local IF_OUT=$(find . -name "ifconfig-a.out" 2>/dev/null | head -n 1)
-        if [ -n "$IF_OUT" ]; then
-            grep -iE "inet " "$IF_OUT" 2>/dev/null | grep -v "127.0.0.1"
-        else
-            echo " -> No ifconfig data found in bundle."
-        fi
+
+        [ -n "$IF_OUT" ] && grep -iE "inet " "$IF_OUT" 2>/dev/null | grep -v "127.0.0.1" || echo " -> No ifconfig data found."
+
+        return 0
+
     fi
+
+
+
+    # --- MODE: SNIPs, VLANs, netProfiles & Routes (-s) ---
+
+    if [ "$MODE" == "snips" ]; then
+
+        echo -e "\n\e[1m=== [NSIP, SNIPs, VLANs, NETPROFILES & ROUTES] ===\e[0m"
+
+        echo -e "\e[90m[NSIP & SNIPs]:\e[0m"
+
+        awk '
+
+            /^set ns config / {
+
+                ip=""; mask="";
+
+                for(i=1;i<=NF;i++) { if($i=="-IPAddress") ip=$(i+1); if($i=="-netmask") mask=$(i+1); }
+
+                if(ip!="") printf "  - %-16s (Mask: %-15s) [NSIP]\n", ip, mask;
+
+            }
+
+            /^add ns ip / { printf "  - %-16s (Mask: %-15s) [SNIP/VIP]\n", $4, $5; }
+
+        ' "$CONF" | sort -u
+
+
+
+        echo -e "\n\e[90m[VLAN Bindings]:\e[0m"
+
+        grep -iE "^bind vlan " "$CONF" | sed 's/^/  - /'
+
+
+
+        echo -e "\n\e[90m[NetProfiles (Custom Source IPs)]:\e[0m"
+
+        grep -iE "^add netProfile " "$CONF" | sed 's/^/  - /' || echo "  -> None configured."
+
+
+
+        echo -e "\n\e[90m[Static Routes]:\e[0m"
+
+        grep -iE "^add route " "$CONF" | awk '{printf "  - %-16s / %-15s -> GW: %s\n", $3, $4, $5}'
+
+        return 0
+
+    fi
+
+
+
+    # --- MODE: VIPS ONLY (-v) ---
+
+    if [ "$MODE" == "vips" ]; then
+
+        echo -e "\n\e[1m=== [VIRTUAL SERVERS / VIPs] ===\e[0m"
+
+        grep -iE "^add (lb|cs|vpn|authentication) vserver " "$CONF" | awk '
+
+            {
+
+                type=$2; name=$4; proto=$5; ip=$6; port=$7;
+
+                state=($0 ~ /-state DISABLED/) ? " [DISABLED]" : "";
+
+                if (ip == "0.0.0.0") target = "0.0.0.0 (Non-Addressable)";
+
+                else if (port ~ /^[0-9]+$/) target = ip ":" port;
+
+                else target = ip;
+
+                printf "  - %-38s [%-4s / %-7s] -> %s%s\n", name, type, proto, target, state;
+
+            }
+
+        ' | sort -u | grep -i "${FILTER:-.}"
+
+        return 0
+
+    fi
+
+
+
+    # --- MODE: TRACE OR WIRESHARK FILTER ---
+
+    if [[ "$MODE" == "trace" || "$MODE" == "wireshark" ]]; then
+
+        if [ -z "$FILTER" ]; then echo "Usage: nsips -w <vip_name_or_ip>"; return 1; fi
+
+        awk -v q="$FILTER" -v mode="$MODE" '
+
+        BEGIN { ql = tolower(q) }
+
+        /^add server / { srv_ip[$3] = $4 }
+
+        /^add service / { svc_srv[$3] = $4; svc_proto[$3] = $5; svc_port[$3] = $6 }
+
+        /^bind serviceGroup / && $4 !~ /^-/ && $5 ~ /^[0-9]+$/ {
+
+            sg_mem[$3] = sg_mem[$3] (sg_mem[$3] ? " " : "") $4 ":" $5
+
+        }
+
+        /^add (lb|cs|vpn|authentication) vserver / {
+
+            v=$4; vs_type[v]=$2; vs_proto[v]=$5; vs_ip[v]=$6;
+
+            vs_port[v]=($7 ~ /^[0-9]+$/) ? $7 : "";
+
+            vs_state[v]=($0 ~ /-state DISABLED/) ? " [DISABLED]" : "";
+
+            all_vs[v]=1
+
+        }
+
+        /^bind lb vserver / && $5 !~ /^-/ && NF == 5 {
+
+            lb_bind[$4] = lb_bind[$4] (lb_bind[$4] ? " " : "") $5
+
+        }
+
+        /^add cs action / {
+
+            for(i=1;i<=NF;i++) if($i=="-targetLBVserver" || $i=="-targetVserver") csa_tgt[$4]=$(i+1)
+
+        }
+
+        /^add cs policy / {
+
+            for(i=1;i<=NF;i++) if($i=="-action") csp_act[$4]=$(i+1)
+
+        }
+
+        /^bind cs vserver / && $0 ~ /-policyName / {
+
+            for(i=1;i<=NF;i++) if($i=="-policyName") pol=$(i+1);
+
+            if(pol in csp_act && csp_act[pol] in csa_tgt) {
+
+                tgt = csa_tgt[csp_act[pol]];
+
+                tgt_cs[tgt] = tgt_cs[tgt] (tgt_cs[tgt] ? "|" : "") $4 " (" pol ")"
+
+            }
+
+        }
+
+        END {
+
+            found = 0;
+
+            for (v in all_vs) {
+
+                if (index(tolower(v), ql) || index(tolower(vs_ip[v]), ql)) {
+
+                    found = 1;
+
+                    vip_str = (vs_ip[v] == "0.0.0.0") ? "0.0.0.0 (Non-Addressable)" : (vs_port[v] ? vs_ip[v] ":" vs_port[v] : vs_ip[v]);
+
+                    if (vs_ip[v] != "0.0.0.0") ws_ips[vs_ip[v]] = 1;
+
+
+
+                    if (mode == "trace") {
+
+                        printf "\n\033[1m[%s vServer]\033[0m %s (%s) -> %s%s\n", toupper(vs_type[v]), v, vs_proto[v], vip_str, vs_state[v];
+
+                    }
+
+
+
+                    if (v in tgt_cs) {
+
+                        n = split(tgt_cs[v], cs_arr, "|");
+
+                        for (i=1; i<=n; i++) {
+
+                            split(cs_arr[i], p, " ");
+
+                            csv = p[1];
+
+                            cs_ip = (csv in vs_ip) ? vs_ip[csv] ":" vs_port[csv] : "?";
+
+                            if (csv in vs_ip && vs_ip[csv] != "0.0.0.0") ws_ips[vs_ip[csv]] = 1;
+
+                            if (mode == "trace") printf "  \033[36m[Frontend CS]\033[0m %s (%s) via %s\n", csv, cs_ip, p[2];
+
+                        }
+
+                    }
+
+
+
+                    if (v in lb_bind) {
+
+                        m = split(lb_bind[v], b_arr, " ");
+
+                        for (i=1; i<=m; i++) {
+
+                            obj = b_arr[i];
+
+                            if (obj in svc_srv) {
+
+                                s = svc_srv[obj];
+
+                                ip = (s in srv_ip) ? srv_ip[s] : s;
+
+                                if (ip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) ws_ips[ip] = 1;
+
+                                if (mode == "trace") printf "  \033[32m[Service]\033[0m     %s -> %s (%s:%s)\n", obj, s, ip, svc_port[obj];
+
+                            } else if (obj in sg_mem) {
+
+                                if (mode == "trace") printf "  \033[32m[ServiceGrp]\033[0m  %s\n", obj;
+
+                                k = split(sg_mem[obj], m_arr, " ");
+
+                                for (j=1; j<=k; j++) {
+
+                                    split(m_arr[j], sp, ":");
+
+                                    s = sp[1]; pt = sp[2];
+
+                                    ip = (s in srv_ip) ? srv_ip[s] : s;
+
+                                    if (ip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) ws_ips[ip] = 1;
+
+                                    if (mode == "trace") printf "    -> %s (%s:%s)\n", s, ip, pt;
+
+                                }
+
+                            }
+
+                        }
+
+                    }
+
+                }
+
+            }
+
+            if (!found) {
+
+                printf " -> No vServer matching \"%s\" found in ns.conf.\n", q;
+
+                exit 0;
+
+            }
+
+            wf = "";
+
+            for (ip in ws_ips) wf = wf (wf ? " || " : "") "ip.addr == " ip;
+
+            if (wf != "") {
+
+                if (mode == "wireshark") print wf;
+
+                else printf "\n\033[33m[Wireshark Filter]:\033[0m %s\n\n", wf;
+
+            }
+
+        }
+
+        ' "$CONF"
+
+        return 0
+
+    fi
+
+
+
+    # --- DEFAULT MODE: FULL TOPOLOGY OVERVIEW ---
+
+    echo -e "\n\e[1m=== [NETSCALER TOPOLOGY & IPs] ===\e[0m"
+
+    echo -e "\e[90m[NSIP & SNIPs (Management & Backend Routing)]:\e[0m"
+
+    awk '
+
+        /^set ns config / {
+
+            ip=""; mask="";
+
+            for(i=1;i<=NF;i++) { if($i=="-IPAddress") ip=$(i+1); if($i=="-netmask") mask=$(i+1); }
+
+            if(ip!="") printf "  - %-16s (Mask: %-15s) [NSIP]\n", ip, mask;
+
+        }
+
+        /^add ns ip / { printf "  - %-16s (Mask: %-15s) [SNIP/VIP]\n", $4, $5; }
+
+    ' "$CONF" | sort -u
+
+
+
+    echo -e "\n\e[90m[Virtual Servers / VIPs (Frontend)]:\e[0m"
+
+    grep -iE "^add (lb|cs|vpn|authentication) vserver " "$CONF" | awk '
+
+        {
+
+            type=$2; name=$4; proto=$5; ip=$6; port=$7;
+
+            if (ip == "0.0.0.0") target = "0.0.0.0 (Non-Addressable)";
+
+            else if (port ~ /^[0-9]+$/) target = ip ":" port;
+
+            else target = ip;
+
+            printf "  - %-38s [%-4s / %-7s] -> %s\n", name, type, proto, target;
+
+        }
+
+    ' | sort -u
+
+
+
+    echo -e "\n\e[90m[Backend Servers & Bound Ports]:\e[0m"
+
+    awk '
+
+        /^add server / { srv_ip[$3] = $4; all_srv[$3] = 1 }
+
+        /^add service / {
+
+            s = $4; p = $6;
+
+            if (p ~ /^[0-9]+$/) ports[s, p] = 1;
+
+        }
+
+        /^bind serviceGroup / && $4 !~ /^-/ && $5 ~ /^[0-9]+$/ {
+
+            s = $4; p = $5;
+
+            ports[s, p] = 1;
+
+        }
+
+        END {
+
+            for (s in all_srv) {
+
+                plist = "";
+
+                for (key in ports) {
+
+                    split(key, k, SUBSEP);
+
+                    if (k[1] == s) plist = plist (plist ? ", " : "") k[2];
+
+                }
+
+                if (plist == "") plist = "unused";
+
+                printf "  - %-42s -> %-26s [Ports: %s]\n", s, srv_ip[s], plist;
+
+            }
+
+        }
+
+    ' "$CONF" | sort -u
+
 }
+
+
+
+nslist() {
+
+    local MODE="all"
+
+    local FILTER=""
+
+
+
+    case "$1" in
+
+        -v|--vservers) MODE="vservers"; FILTER="$2" ;;
+
+        -s|--services) MODE="services"; FILTER="$2" ;;
+
+        -g|--groups)   MODE="groups";   FILTER="$2" ;;
+
+        -d|--detail)   MODE="detail";   FILTER="$2" ;;
+
+        -h|--help)
+
+            echo "Usage:"
+
+            echo "  nslist                 -> Summary of all vServers, Services, and ServiceGroups"
+
+            echo "  nslist -v [filter]     -> List only vServers (optional keyword filter)"
+
+            echo "  nslist -s [filter]     -> List only Services (optional keyword filter)"
+
+            echo "  nslist -g [filter]     -> List only ServiceGroups with member count (optional filter)"
+
+            echo "  nslist -d <name>       -> Detailed config, bindings, monitors, SSL & live status for <name>"
+
+            echo "  nslist <name>          -> Shortcut for 'nslist -d <name>'"
+
+            return 0
+
+            ;;
+
+        "") MODE="all" ;;
+
+        *)  MODE="detail"; FILTER="$1" ;;
+
+    esac
+
+
+
+    local CONF=$(find . -name "ns.conf" -path "*/nsconfig/ns.conf" 2>/dev/null | head -n 1)
+
+    local SHOWCMDS=$(find . -type f \( -name "showcmds.txt" -o -name "nsout" \) 2>/dev/null | head -n 1)
+
+
+
+    if [ -z "$CONF" ]; then
+
+        echo " -> ns.conf not found in current bundle."
+
+        return 1
+
+    fi
+
+
+
+    if [ "$MODE" == "detail" ]; then
+
+        if [ -z "$FILTER" ]; then echo "Usage: nslist -d <vserver_service_or_sg_name>"; return 1; fi
+
+        echo -e "\n\e[1m=== [DETAILED CONFIG & BINDINGS FOR: $FILTER] ===\e[0m"
+
+        echo -e "\e[90m[Source]: $CONF\e[0m"
+
+
+
+        echo -e "\n\e[1;36m[1. Definition (add / set)]:\e[0m"
+
+        grep -iE "^(add|set) (lb vserver|cs vserver|vpn vserver|authentication vserver|service|serviceGroup) [^ ]*${FILTER}" "$CONF" | sed 's/^/  /' || echo "  -> No definition found."
+
+
+
+        echo -e "\n\e[1;32m[2. Bindings (Members, Monitors, Policies)]:\e[0m"
+
+        grep -iE "^bind (lb vserver|cs vserver|vpn vserver|authentication vserver|service|serviceGroup) [^ ]*${FILTER}" "$CONF" | grep -v "analyticsProfile" | sed 's/^/  /' || echo "  -> No bindings found."
+
+
+
+        echo -e "\n\e[1;33m[3. SSL Profile & Certificate Bindings]:\e[0m"
+
+        grep -iE "^(set|bind) ssl (vserver|service|serviceGroup) [^ ]*${FILTER}" "$CONF" | sed 's/^/  /' || echo "  -> No SSL bindings found."
+
+
+
+        if [ -n "$SHOWCMDS" ]; then
+
+            echo -e "\n\e[1;35m[4. Live Status from showcmds.txt]:\e[0m"
+
+            grep -iE "(${FILTER}).*(State:|UP|DOWN|OUT OF SERVICE)" "$SHOWCMDS" 2>/dev/null | head -n 15 | sed 's/^/  /' || echo "  -> No live status entries found."
+
+        fi
+
+        echo ""
+
+        return 0
+
+    fi
+
+
+
+    if [[ "$MODE" == "all" || "$MODE" == "vservers" ]]; then
+
+        echo -e "\n\e[1m=== [VIRTUAL SERVERS (LB / CS / VPN / AAA)] ===\e[0m"
+
+        grep -iE "^add (lb|cs|vpn|authentication) vserver " "$CONF" | awk '
+
+            {
+
+                type=toupper($2); name=$4; proto=$5; ip=$6; port=$7;
+
+                state=($0 ~ /-state DISABLED/) ? " [DISABLED]" : "";
+
+                target=(ip=="0.0.0.0") ? "0.0.0.0 (CS Target)" : ((port ~ /^[0-9]+$/) ? ip ":" port : ip);
+
+                printf "  %-4s | %-38s | %-7s | %s%s\n", type, name, proto, target, state;
+
+            }
+
+        ' | sort -u | grep -i "${FILTER:-.}"
+
+    fi
+
+
+
+    if [[ "$MODE" == "all" || "$MODE" == "services" ]]; then
+
+        echo -e "\n\e[1m=== [SERVICES] ===\e[0m"
+
+        grep -iE "^add service " "$CONF" | awk '
+
+            {
+
+                name=$3; srv=$4; proto=$5; port=$6;
+
+                state=($0 ~ /-state DISABLED/) ? " [DISABLED]" : "";
+
+                printf "  %-38s | %-7s | %s:%s%s\n", name, proto, srv, port, state;
+
+            }
+
+        ' | sort -u | grep -i "${FILTER:-.}"
+
+    fi
+
+
+
+    if [[ "$MODE" == "all" || "$MODE" == "groups" ]]; then
+
+        echo -e "\n\e[1m=== [SERVICE GROUPS] ===\e[0m"
+
+        awk '
+
+            /^add serviceGroup / {
+
+                sg[$3] = $4;
+
+                sg_state[$3] = ($0 ~ /-state DISABLED/) ? " [DISABLED]" : "";
+
+                all_sg[$3] = 1;
+
+            }
+
+            /^bind serviceGroup / && $4 !~ /^-/ && $5 ~ /^[0-9]+$/ {
+
+                sg_cnt[$3]++;
+
+                sg_ports[$3] = $5;
+
+            }
+
+            END {
+
+                for (g in all_sg) {
+
+                    cnt = (g in sg_cnt) ? sg_cnt[g] : 0;
+
+                    pt  = (g in sg_ports) ? ":" sg_ports[g] : "";
+
+                    printf "  %-38s | %-7s | Members: %-2d (Port%s)%s\n", g, sg[g], cnt, pt, sg_state[g];
+
+                }
+
+            }
+
+        ' "$CONF" | sort -u | grep -i "${FILTER:-.}"
+
+    fi
+
+    echo ""
+
+}
+
+
 
 nsha() {
-    echo -e "\\n\\e[1m=== [HA NODE STATE & SYNC] ===\\e[0m"
+
+    echo -e "\n\e[1m=== [HA NODE STATE & SYNC] ===\e[0m"
+
     local SHOWCMDS=$(find . -name "showcmds.txt" 2>/dev/null | head -n 1)
-    
+
+
+
     if [ -n "$SHOWCMDS" ] && grep -qi "show ha node" "$SHOWCMDS" 2>/dev/null; then
-        echo -e "\\e[90m[Parsed from 'show ha node']:\\e[0m"
+
+        echo -e "\e[90m[Parsed from 'show ha node']:\e[0m"
+
         grep -iA 25 "show ha node" "$SHOWCMDS" 2>/dev/null | grep -ivE "^>|Done" | head -n 20
-        
-        echo -e "\\n\\e[90m[Parsed from 'show ha syncFailures']:\\e[0m"
+
+
+
+        echo -e "\n\e[90m[Parsed from 'show ha syncFailures']:\e[0m"
+
         grep -iA 15 "show ha syncFailures" "$SHOWCMDS" 2>/dev/null | grep -ivE "^>|Done" | head -n 10
+
     else
-        echo -e "\\e[90m[Checking 'show_ha.txt' fallback...]\\e[0m"
+
+        echo -e "\e[90m[Checking 'show_ha.txt' fallback...]\e[0m"
+
         local HA_OUT=$(find . -type f -name "show_ha.txt" 2>/dev/null | head -n 1)
-        if [ -n "$HA_OUT" ] && [ -s "$HA_OUT" ]; then 
+
+        if [ -n "$HA_OUT" ] && [ -s "$HA_OUT" ]; then
+
             cat "$HA_OUT"
-        else 
-            echo -e "\\n[Proof Cmd]: nsconmsg -K var/nslog/newnslog -d event"
-            local HA_EV=$(find . -name "newnslog" -exec nsconmsg -K {} -d event \\; 2>/dev/null | grep -iE "ha_state|remote node|master" | tail -n 10)
+
+        else
+
+            echo -e "\n[Proof Cmd]: nsconmsg -K var/nslog/newnslog -d event"
+
+            local HA_EV=$(find . -name "newnslog" -exec nsconmsg -K {} -d event \; 2>/dev/null | grep -iE "ha_state|remote node|master" | tail -n 10)
+
             [ -n "$HA_EV" ] && echo "$HA_EV" || echo " -> No HA state transitions found in newnslog."
+
         fi
+
     fi
+
 }
+
+
 
 nslic() {
-    echo -e "\\n\\e[1m=== [LICENSE AUDIT (LAS & Legacy)] ===\\e[0m"
-    echo -e "\\e[90m[Checking 'show ns license' output in collector...]\\e[0m"
+
+    echo -e "\n\e[1m=== [LICENSE AUDIT (LAS & Legacy)] ===\e[0m"
+
+    echo -e "\e[90m[Checking 'show ns license' output in collector...]\e[0m"
+
     local SHOWCMDS=$(find . -name "showcmds.txt" 2>/dev/null | head -n 1)
-    
+
+
+
     if [ -n "$SHOWCMDS" ] && grep -qi "show ns license" "$SHOWCMDS" 2>/dev/null; then
-        echo -e "\\n[show ns license]:"
+
+        echo -e "\n[show ns license]:"
+
         grep -iA 30 "show ns license$" "$SHOWCMDS" 2>/dev/null | grep -ivE "^>|Done" | head -n 25
-        
-        echo -e "\\n[show ns licenseparameters]:"
+
+
+
+        echo -e "\n[show ns licenseparameters]:"
+
         grep -iA 15 "show ns licenseparameters" "$SHOWCMDS" 2>/dev/null | grep -ivE "^>|Done" | head -n 10
-        
-        echo -e "\\n[show ns licenseservers]:"
+
+
+
+        echo -e "\n[show ns licenseservers]:"
+
         grep -iA 15 "show ns licenseservers" "$SHOWCMDS" 2>/dev/null | grep -ivE "^>|Done" | head -n 10
+
     else
+
         echo " -> No showcmds.txt found in bundle to extract live license status."
-    fi
-    
-    echo -e "\\n\\e[90m[Checking for legacy .lic files (Can cause conflicts!)]\\e[0m"
-    local OLD_LICS=$(find . -path "*/nsconfig/license/*" -name "*.lic" 2>/dev/null)
-    if [ -n "$OLD_LICS" ]; then
-        echo -e "\\e[33m[WARNING]: Legacy .lic files found in /nsconfig/license/. These are deprecated and may conflict with LAS!\\e[0m"
-        ls -lah $OLD_LICS
-    else
-        echo " -> Clean (No legacy .lic files found)."
+
     fi
 
-    echo -e "\\n\\e[90m[Checking logs for expiration / grace period warnings...]\\e[0m"
+
+
+    echo -e "\n\e[90m[Checking for legacy .lic files (Can cause conflicts!)]\e[0m"
+
+    local OLD_LICS=$(find . -path "*/nsconfig/license/*" -name "*.lic" 2>/dev/null)
+
+    if [ -n "$OLD_LICS" ]; then
+
+        echo -e "\e[33m[WARNING]: Legacy .lic files found in /nsconfig/license/. These are deprecated and may conflict with LAS!\e[0m"
+
+        ls -lah $OLD_LICS
+
+    else
+
+        echo " -> Clean (No legacy .lic files found)."
+
+    fi
+
+
+
+    echo -e "\n\e[90m[Checking logs for expiration / grace period warnings...]\e[0m"
+
     local LIC_WARN=$(find . -path "*/var/log/messages*" -o -path "*/var/log/ns.log*" -exec zgrep -HinE "grace period|license.*expired|maximum.*limit" {} + 2>/dev/null | tail -n 10)
+
     [ -n "$LIC_WARN" ] && echo "$LIC_WARN" || echo " -> No expiration warnings found in logs."
+
 }
 
+
+
 # --------------------------------------------------------------------
-# 3. THE MASTER TRIAGE ENGINE
+
+# 3. THE MASTER TRIAGE ENGINE (PHASE 1: LOGS + PHASE 2: SHOW SUITE)
+
 # --------------------------------------------------------------------
-nstriage() {
-    echo -e "\\n\\e[1m=======================================================================\\e[0m"
-    echo -e "\\e[1m [INITIATING AUTOMATED MASTER TRIAGE (HUNTING 99.9% OF ISSUES)] \\e[0m"
-    echo -e "\\e[1m=======================================================================\\e[0m"
-    
-    local IS_ADM=$(find . -type d -name "mps" 2>/dev/null | wc -l)
-    
-    # --- 1. CRITICAL: DISK SPACE & CORE DUMPS ---
-    echo -e "\\n\\e[1m[!] 1. STORAGE & SYSTEM PANICS (Checking /var, /tmp, /flash capacity & Core Dumps)\\e[0m"
-    echo -e "\\e[90m[Source]: shell/df-*.out | var/crash/ | var/log/messages*\\e[0m"
-    echo "-----------------------------------------------------------------------"
-    local DISK_FILE=$(find . -type f \( -name "df-akin.out" -o -name "df-kh.out" -o -name "df-h.out" -o -name "disk_usage.txt" \) 2>/dev/null | head -n 1)
-    if [ -n "$DISK_FILE" ]; then
-        local HIGH_USAGE=$(grep -E "100%|9[0-9]%" "$DISK_FILE" 2>/dev/null)
-        if [ -n "$HIGH_USAGE" ]; then
-            local CRIT_PARTS=$(echo "$HIGH_USAGE" | grep -iE "/var$|/tmp$|/var/tmp$|/flash$")
-            local OTHER_PARTS=$(echo "$HIGH_USAGE" | grep -ivE "/var$|/tmp$|/var/tmp$|/flash$")
-            
-            if [ -n "$CRIT_PARTS" ]; then
-                echo -e "\\e[31m -> [CRITICAL]: Essential partitions (/var, /tmp, /flash) are above 90%:\\e[0m"
-                echo "$CRIT_PARTS" | awk '{print "      " $NF " is at " $(NF-1)}'
-            else
-                echo " -> Critical partitions (/var, /tmp, /flash) are OK."
-            fi
-            
-            if [ -n "$OTHER_PARTS" ]; then
-                echo -e "\\e[93m -> Note: Other non-critical partitions are above 90%:\\e[0m"
-                echo "$OTHER_PARTS" | awk '{print "      " $NF " is at " $(NF-1)}'
-            fi
-        else
-            echo " -> Disk Space: OK (No partitions over 90%)."
-        fi
-        
-        local VAR_AVAIL=$(awk '$NF=="/var" {print $4}' "$DISK_FILE" 2>/dev/null | head -n 1)
-        if [ -n "$VAR_AVAIL" ]; then
-            local VAR_VAL=$(echo "$VAR_AVAIL" | grep -oE "^[0-9]+" | head -n 1)
-            local VAR_UNIT=$(echo "$VAR_AVAIL" | grep -oE "[A-Za-z]+" | head -n 1)
-            
-            if [[ "$VAR_UNIT" == "G" || "$VAR_UNIT" == "GB" ]]; then
-                if [ -n "$VAR_VAL" ] && [ "$VAR_VAL" -lt 7 ]; then
-                   echo -e "\\e[31m -> [WARNING]: /var has less than 7GB free ($VAR_AVAIL remaining).\\e[0m"
-                else
-                   echo " -> /var Space: OK ($VAR_AVAIL available)."
-                fi
-            elif [[ "$VAR_UNIT" == "M" || "$VAR_UNIT" == "MB" || "$VAR_UNIT" == "K" || "$VAR_UNIT" == "KB" ]]; then
-                echo -e "\\e[31m -> [WARNING]: /var has critically low space ($VAR_AVAIL remaining).\\e[0m"
-            else
-                echo " -> /var Available Space: $VAR_AVAIL"
-            fi
-        fi
-    else
-        echo " -> Disk log not found."
+
+nsshow() {
+
+    if ! _have show; then
+
+        echo -e "\n[!] 'show' command not found on this host. Skipping Phase 2."
+
+        return 1
+
     fi
-    
+
+
+
+    local OUTFILE="show_triage.txt"
+
+    local UNZIP=0
+
+    local BTYPE="UNKNOWN"
+
+
+
+    for arg in "$@"; do
+
+        [[ "$arg" == "-gz" || "$arg" == "--gz" ]] && UNZIP=1
+
+    done
+
+
+
+    if find . -maxdepth 3 \( -iname "*xensource*" -o -iname "dom0" -o -iname "*xenserver*" \) -print -quit 2>/dev/null | grep -q .; then
+
+        BTYPE="SDX"
+
+    elif [ -d "./var/mps" ] || [ -d "./mpsconfig" ] || find . -maxdepth 2 -name "mpsconfig" -print -quit 2>/dev/null | grep -q .; then
+
+        BTYPE="ADM"
+
+    elif [ -f "./nsconfig/ns.conf" ] || [ -d "./var/nslog" ]; then
+
+        BTYPE="ADC"
+
+    else
+
+        echo -e "\n[!] Phase 2 (show): Could not detect an ADC, ADM, or SDX bundle in $(pwd)."
+
+        return 1
+
+    fi
+
+
+
+    local CMDS=()
+
+    case "$BTYPE" in
+
+        ADC)
+
+            [ "$UNZIP" -eq 1 ] && CMDS+=("show -gz")
+
+            CMDS+=("show -i" "show -v" "show -u" "show -r" "show -n" "show -p" "show -N" "show -bt" "show -ha" "show --cpu" "show --mem" "show --nic" "show --classic")
+
+            ;;
+
+        ADM)
+
+            [ "$UNZIP" -eq 1 ] && CMDS+=("show --adm gz")
+
+            CMDS+=("show --adm info" "show --adm md" "show --adm lic" "show --adm agents" "show --adm crash" "show --adm apps" "show --adm cve")
+
+            ;;
+
+        SDX)
+
+            [ "$UNZIP" -eq 1 ] && CMDS+=("show --sdx gz")
+
+            CMDS+=("show --sdx info" "show --sdx md" "show --sdx xenhealth" "show --sdx xenport")
+
+            ;;
+
+    esac
+
+
+
+    local TOTAL=${#CMDS[@]}
+
+    echo -e "\n\e[1m=======================================================================\e[0m" >/dev/tty
+
+    echo -e "\e[1m [PHASE 2: AUTOMATED 'show' SUITE -- DETECTED: $BTYPE ($TOTAL CHECKS)] \e[0m" >/dev/tty
+
+    echo -e "\e[1m=======================================================================\e[0m" >/dev/tty
+
+    echo "[*] Saving to: $OUTFILE | Press 's' to skip a slow check, Ctrl+C to abort." >/dev/tty
+
+
+
+    {
+
+        echo "================================================================================"
+
+        echo "PHASE 2: SHOW SCRIPT TRIAGE ($BTYPE)"
+
+        echo "Bundle Path : $(pwd)"
+
+        echo "Generated At: $(date)"
+
+        echo "================================================================================"
+
+        echo ""
+
+    } > "$OUTFILE"
+
+
+
+    local idx=0
+
+    local spin='|/-\'
+
+    for cmd in "${CMDS[@]}"; do
+
+        idx=$((idx + 1))
+
+        local start_sec=$SECONDS
+
+        local skipped=0
+
+        local tmp_out
+
+        tmp_out=$(mktemp)
+
+
+
+        ( eval "$cmd" 2>&1 | grep -vE "SyntaxWarning:|sdx_matched_bug_report" > "$tmp_out" ) &
+
+        local pid=$!
+
+
+
+        local i=0
+
+        while kill -0 "$pid" 2>/dev/null; do
+
+            local elapsed=$((SECONDS - start_sec))
+
+            local char="${spin:$((i % 4)):1}"
+
+            printf "\r  [%d/%d] [%s] Running: %-22s (%ds) [press 's' to skip]   " "$idx" "$TOTAL" "$char" "$cmd" "$elapsed" >/dev/tty
+
+            i=$((i + 1))
+
+
+
+            local key=""
+
+            if read -r -s -n 1 -t 0.25 key </dev/tty 2>/dev/null; then
+
+                if [[ "$key" == "s" || "$key" == "S" ]]; then
+
+                    pkill -9 -P "$pid" 2>/dev/null
+
+                    kill -9 "$pid" 2>/dev/null
+
+                    wait "$pid" 2>/dev/null
+
+                    skipped=1
+
+                    break
+
+                fi
+
+            fi
+
+        done
+
+
+
+        wait "$pid" 2>/dev/null
+
+        local total_elapsed=$((SECONDS - start_sec))
+
+
+
+        {
+
+            echo "================================================================================"
+
+            echo ">>> COMMAND: $cmd"
+
+            echo "================================================================================"
+
+            if [ "$skipped" -eq 1 ]; then
+
+                echo "[SKIPPED BY USER after ${total_elapsed}s]"
+
+            else
+
+                cat "$tmp_out"
+
+            fi
+
+            echo ""
+
+        } >> "$OUTFILE"
+
+        rm -f "$tmp_out"
+
+
+
+        if [ "$skipped" -eq 1 ]; then
+
+            printf "\r  [%d/%d] [SKIP] %-22s (skipped at %ds)                    \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/tty
+
+        else
+
+            printf "\r  [%d/%d] [DONE] %-22s (%ds)                                \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/tty
+
+        fi
+
+    done
+
+
+
+    if [ ! -t 1 ]; then
+
+        cat "$OUTFILE"
+
+    else
+
+        echo -e "\n[*] Phase 2 complete. Saved to: $OUTFILE" >/dev/tty
+
+        local open_choice=""
+
+        read -r -p "Open $OUTFILE in less now? [Y/n] (inside less: '/>>>' jumps sections, 'q' quits): " open_choice </dev/tty
+
+        if [[ -z "$open_choice" || "$open_choice" =~ ^[Yy]$ ]]; then
+
+            less -SR "$OUTFILE"
+
+        fi
+
+    fi
+
+}
+
+
+
+nstriage() {
+
+    local RUN_SHOW=1
+
+    local SHOW_ARGS=()
+
+    for arg in "$@"; do
+
+        if [[ "$arg" == "--noshow" || "$arg" == "-n" ]]; then
+
+            RUN_SHOW=0
+
+        else
+
+            SHOW_ARGS+=("$arg")
+
+        fi
+
+    done
+
+
+
+    echo -e "\n\e[1m=======================================================================\e[0m"
+
+    echo -e "\e[1m [INITIATING AUTOMATED MASTER TRIAGE (HUNTING 99.9% OF ISSUES)] \e[0m"
+
+    echo -e "\e[1m=======================================================================\e[0m"
+
+
+
+    local IS_ADM=$(find . -type d -name "mps" 2>/dev/null | wc -l)
+
+
+
+    # --- 1. CRITICAL: DISK SPACE & CORE DUMPS ---
+
+    echo -e "\n\e[1m[!] 1. STORAGE & SYSTEM PANICS (Checking /var, /tmp, /flash capacity & Core Dumps)\e[0m"
+
+    echo -e "\e[90m[Source]: shell/df-*.out | var/crash/ | var/log/messages*\e[0m"
+
+    echo "-----------------------------------------------------------------------"
+
+    local DISK_FILE=$(find . -type f \( -name "df-akin.out" -o -name "df-kh.out" -o -name "df-h.out" -o -name "disk_usage.txt" \) 2>/dev/null | head -n 1)
+
+    if [ -n "$DISK_FILE" ]; then
+
+        local HIGH_USAGE=$(grep -E "100%|9[0-9]%" "$DISK_FILE" 2>/dev/null)
+
+        if [ -n "$HIGH_USAGE" ]; then
+
+            local CRIT_PARTS=$(echo "$HIGH_USAGE" | grep -iE "/var$|/tmp$|/var/tmp$|/flash$")
+
+            local OTHER_PARTS=$(echo "$HIGH_USAGE" | grep -ivE "/var$|/tmp$|/var/tmp$|/flash$")
+
+
+
+            if [ -n "$CRIT_PARTS" ]; then
+
+                echo -e "\e[31m -> [CRITICAL]: Essential partitions (/var, /tmp, /flash) are above 90%:\e[0m"
+
+                echo "$CRIT_PARTS" | awk '{print "      " $NF " is at " $(NF-1)}'
+
+            else
+
+                echo " -> Critical partitions (/var, /tmp, /flash) are OK."
+
+            fi
+
+
+
+            if [ -n "$OTHER_PARTS" ]; then
+
+                echo -e "\e[93m -> Note: Other non-critical partitions are above 90%:\e[0m"
+
+                echo "$OTHER_PARTS" | awk '{print "      " $NF " is at " $(NF-1)}'
+
+            fi
+
+        else
+
+            echo " -> Disk Space: OK (No partitions over 90%)."
+
+        fi
+
+
+
+        local VAR_AVAIL=$(awk '$NF=="/var" {print $4}' "$DISK_FILE" 2>/dev/null | head -n 1)
+
+        if [ -n "$VAR_AVAIL" ]; then
+
+            local VAR_VAL=$(echo "$VAR_AVAIL" | grep -oE "^[0-9]+" | head -n 1)
+
+            local VAR_UNIT=$(echo "$VAR_AVAIL" | grep -oE "[A-Za-z]+" | head -n 1)
+
+
+
+            if [[ "$VAR_UNIT" == "G" || "$VAR_UNIT" == "GB" ]]; then
+
+                if [ -n "$VAR_VAL" ] && [ "$VAR_VAL" -lt 7 ]; then
+
+                   echo -e "\e[31m -> [WARNING]: /var has less than 7GB free ($VAR_AVAIL remaining).\e[0m"
+
+                else
+
+                   echo " -> /var Space: OK ($VAR_AVAIL available)."
+
+                fi
+
+            elif [[ "$VAR_UNIT" == "M" || "$VAR_UNIT" == "MB" || "$VAR_UNIT" == "K" || "$VAR_UNIT" == "KB" ]]; then
+
+                echo -e "\e[31m -> [WARNING]: /var has critically low space ($VAR_AVAIL remaining).\e[0m"
+
+            else
+
+                echo " -> /var Available Space: $VAR_AVAIL"
+
+            fi
+
+        fi
+
+    else
+
+        echo " -> Disk log not found."
+
+    fi
+
+
+
     local CORES=$(find . -type f -path "*/var/crash/*" -o -path "*/var/core/*" -exec ls -lah {} + 2>/dev/null | grep -v "directory_listing.txt")
+
     [ -n "$CORES" ] && echo "$CORES" || echo " -> Core Dumps: None found."
-    
+
+
+
     local BOOT_EV=$(find . -path "*/var/log/messages*" -o -path "*/var/nslog/dmesg*" -exec zgrep -HinE "booting|FreeBSD|panic|core dumped" {} + 2>/dev/null | tail -n 5)
+
     [ -n "$BOOT_EV" ] && echo "$BOOT_EV" || echo " -> No boot/panic events found."
 
+
+
     # --- 2. L2/L3 NETWORK & ARP CHAOS ---
-    echo -e "\\n\\e[1m[!] 2. NETWORK ANOMALIES (Duplicate IPs, MAC Flaps, Routing Drops)\\e[0m"
+
+    echo -e "\n\e[1m[!] 2. NETWORK ANOMALIES (Duplicate IPs, MAC Flaps, Routing Drops)\e[0m"
+
     echo "-----------------------------------------------------------------------"
+
     local NET_ANOM=$(find . -path "*/var/log/messages*" -exec zgrep -HinE "duplicate IP|moved from|arp info overwritten|MAC address has changed" {} + 2>/dev/null | tail -n 10)
+
     [ -n "$NET_ANOM" ] && echo "$NET_ANOM" || echo " -> ARP/MAC: No immediate network chaos detected."
 
+
+
     if [ "$IS_ADM" -eq 0 ]; then
-        echo -e "\\n\\e[1m[!] 3. CPU & MEMORY EXHAUSTION (Is the box choking?)\\e[0m"
+
+        echo -e "\n\e[1m[!] 3. CPU & MEMORY EXHAUSTION (Is the box choking?)\e[0m"
+
         echo "-----------------------------------------------------------------------"
-        local HW_DR=$(find . -name "newnslog" -exec nsconmsg -K {} -s totaled -d statns \\; 2>/dev/null | grep -iE 'mem_err|mbuf|cpu_err|cpu_use' | grep -v -w '0')
+
+        local HW_DR=$(find . -name "newnslog" -exec nsconmsg -K {} -s totaled -d statns \; 2>/dev/null | grep -iE 'mem_err|mbuf|cpu_err|cpu_use' | grep -v -w '0')
+
         [ -n "$HW_DR" ] && echo "$HW_DR" || echo " -> Telemetry: No severe CPU/Memory drops recorded."
 
-        echo -e "\\n\\e[1m[!] 4. LICENSING & RATE LIMITS (Are they hitting their licensed cap?)\\e[0m"
+
+
+        echo -e "\n\e[1m[!] 4. LICENSING & RATE LIMITS (Are they hitting their licensed cap?)\e[0m"
+
         echo "-----------------------------------------------------------------------"
-        local LIC_DR=$(find . -name "newnslog" -exec nsconmsg -K {} -s totaled -d statns \\; 2>/dev/null | grep -iE 'limit_drop|bw_limit|max_clients|rate_limit' | grep -v -w '0')
+
+        local LIC_DR=$(find . -name "newnslog" -exec nsconmsg -K {} -s totaled -d statns \; 2>/dev/null | grep -iE 'limit_drop|bw_limit|max_clients|rate_limit' | grep -v -w '0')
+
         [ -n "$LIC_DR" ] && echo "$LIC_DR" || echo " -> No telemetry limit drops found."
-        
+
+
+
         local LIC_MSG=$(find . -path "*/var/log/messages*" -exec zgrep -HinE "license.*expired|grace period" {} + 2>/dev/null | tail -n 3)
+
         [ -n "$LIC_MSG" ] && echo "$LIC_MSG" || echo " -> No license expiration logs found."
 
-        echo -e "\\n\\e[1m[!] 5. HA STATE CHANGES (Did it failover?)\\e[0m"
+
+
+        echo -e "\n\e[1m[!] 5. HA STATE CHANGES (Did it failover?)\e[0m"
+
         echo "-----------------------------------------------------------------------"
-        local HA_EV=$(find . -name "newnslog" -exec nsconmsg -K {} -d event \\; 2>/dev/null | grep -iE 'ha_state' | tail -n 10)
+
+        local HA_EV=$(find . -name "newnslog" -exec nsconmsg -K {} -d event \; 2>/dev/null | grep -iE 'ha_state' | tail -n 10)
+
         [ -n "$HA_EV" ] && echo "$HA_EV" || echo " -> No HA state changes found in telemetry."
 
-        echo -e "\\n\\e[1m[!] 6. GATEWAY/AAA FAILURES (SAML, LDAP, RADIUS, STA)\\e[0m"
+
+
+        echo -e "\n\e[1m[!] 6. GATEWAY/AAA FAILURES (SAML, LDAP, RADIUS, STA)\e[0m"
+
         echo "-----------------------------------------------------------------------"
+
         local AAA_FAIL=$(find . -path "*/var/log/ns.log*" -exec zgrep -HinE "LOGIN_FAILED|AAA_LOGIN|SAML.*FAILED|LDAP.*FAILED|EPA_FAIL|STA ticket" {} + 2>/dev/null | tail -n 15)
+
         [ -n "$AAA_FAIL" ] && echo "$AAA_FAIL" || echo " -> No Gateway/AAA failures found in ns.log."
 
-        echo -e "\\n\\e[1m[!] 7. WAF & SECURITY POLICIES (Is AppFW blocking legitimate traffic?)\\e[0m"
+
+
+        echo -e "\n\e[1m[!] 7. WAF & SECURITY POLICIES (Is AppFW blocking legitimate traffic?)\e[0m"
+
         echo "-----------------------------------------------------------------------"
+
         local WAF_DR=$(find . -path "*/var/log/ns.log*" -exec zgrep -HinE "APPFW_.*_BLOCKED|APPFW_.*_DROPPED|BOT_.*_BLOCKED" {} + 2>/dev/null | tail -n 10)
+
         [ -n "$WAF_DR" ] && echo "$WAF_DR" || echo " -> WAF: No recent AppFW blocks found."
-        
-        echo -e "\\n\\e[1m[!] 8. SSL HANDSHAKES & BACKEND MONITORS (Are servers down?)\\e[0m"
+
+
+
+        echo -e "\n\e[1m[!] 8. SSL HANDSHAKES & BACKEND MONITORS (Are servers down?)\e[0m"
+
         echo "-----------------------------------------------------------------------"
+
         local MON_FAIL=$(find . -path "*/var/log/notice.log*" -exec zgrep -HinE "DOWN|UP" {} + 2>/dev/null | grep -iE "monitor|service|server" | tail -n 10)
+
         [ -n "$MON_FAIL" ] && echo "$MON_FAIL" || echo " -> No monitor UP/DOWN events found in notice.log."
-        
-        local SSL_FAIL=$(find . -name "newnslog" -exec nsconmsg -K {} -s totaled -d statns \\; 2>/dev/null | grep -iE 'handshake_fail|cipher_mismatch|retransmit' | grep -v -w '0')
+
+
+
+        local SSL_FAIL=$(find . -name "newnslog" -exec nsconmsg -K {} -s totaled -d statns \; 2>/dev/null | grep -iE 'handshake_fail|cipher_mismatch|retransmit' | grep -v -w '0')
+
         [ -n "$SSL_FAIL" ] && echo "$SSL_FAIL" || echo " -> No SSL handshake failures found in telemetry."
+
     else
-        echo -e "\\n\\e[1m[!] ADM / AGENT: CRITICAL SUBSYSTEM ERRORS\\e[0m"
+
+        echo -e "\n\e[1m[!] ADM / AGENT: CRITICAL SUBSYSTEM ERRORS\e[0m"
+
         echo "-----------------------------------------------------------------------"
+
         local ADM_ERR=0
+
         for logfile in "mps_agent.log" "inventory.log" "mps_sync.log" "mps_event.log" "inventory_debug.log" "mas.log" "nstelemetry.log" "mps_afdecoder.log" "mps_cloudagent.log" "mps_service.log"; do
+
             local ERR_OUT=$(find . -path "*/var/mps/log/*" -name "$logfile*" -exec zgrep -HinE 'ERROR|FATAL|Traceback' {} + 2>/dev/null | tail -n 5)
+
             if [ -n "$ERR_OUT" ]; then
+
                 echo "$ERR_OUT"
+
                 ADM_ERR=1
+
             fi
+
         done
+
         [ $ADM_ERR -eq 0 ] && echo " -> No critical subsystem errors found."
+
     fi
-    echo -e "\\n\\e[1m=======================================================================\\e[0m"
+
+    echo -e "\n\e[1m=======================================================================\e[0m"
+
+
+
+    # --- PHASE 2: RUN AUTO-DETECTED 'show' SUITE ---
+
+    if [ "$RUN_SHOW" -eq 1 ]; then
+
+        nsshow "${SHOW_ARGS[@]}"
+
+    fi
+
 }
-alias nstriage_save="nstriage | sed 's/\\x1b\\[[0-9;]*m//g' | tee nstriage_output.txt; echo -e '\\n[OK] Clean output saved to nstriage_output.txt'"
+
+alias nstriage_save="nstriage | sed 's/\x1b\[[0-9;]*m//g' | tee nstriage_output.txt; echo -e '\n[OK] Clean output saved to nstriage_output.txt'"
+
+
+
+# Multi-folder rotated newnslog timeline runner
+
+allnewnslog() {
+
+    _have nsconmsg || { echo "[ERROR] nsconmsg not in PATH"; return 1; }
+
+    local dur="${1:-300}" base i
+
+    base="$(pwd | sed 's|\(.*collector[^/]*\)/.*|\1|')"
+
+    [ -d "$base/var/nslog" ] || base="$(pwd)"
+
+    [ -d "$base/var/nslog" ] || { echo "[ERROR] no var/nslog under $base"; return 1; }
+
+    find "$base/var/nslog/" -maxdepth 1 -type d -name 'newnslog*' -print0 |
+
+    while IFS= read -r -d '' i; do
+
+        printf '\033[1;33m------------------------ %s ------------------------\033[0m\n' "$i"
+
+        nsconmsg -K "$i" -d "$dur" -s disptime=1
+
+    done
+
+}
+
+
 
 # --------------------------------------------------------------------
-# 4. EXPERT TOOLS, SECURITY & LOGINS
+
+# 4. EXPERT TOOLS, SECURITY, CERTS & SMART LOG EXTRACTORS
+
 # --------------------------------------------------------------------
+
 nsdiff() {
-    echo -e "\\n\\e[1m=== [SAVED vs RUNNING CONFIG DIFFERENCE] ===\\e[0m"
+
+    echo -e "\n\e[1m=== [SAVED vs RUNNING CONFIG DIFFERENCE] ===\e[0m"
+
     local RUN_CONF=$(find . -type f \( -iname "*ns_running_config.conf*" -o -iname "*runningconfig*.txt" \) 2>/dev/null | head -n 1)
+
     local SAVED_CONF=$(find . -type f -path "*/nsconfig/ns.conf" 2>/dev/null | head -n 1)
-    
+
+
+
     if [ -n "$SAVED_CONF" ] && [ -n "$RUN_CONF" ]; then
-        echo -e "\\e[90m[Saved Config]   : $SAVED_CONF"
-        echo -e "[Running Config] : $RUN_CONF\\e[0m"
-        echo -e "\\e[33m[Legend] '-' means line is in SAVED but MISSING in RUNNING."
-        echo -e "         '+' means line is in RUNNING but NOT SAVED to disk.\\e[0m\\n"
+
+        echo -e "\e[90m[Saved Config]   : $SAVED_CONF"
+
+        echo -e "[Running Config] : $RUN_CONF\e[0m"
+
+        echo -e "\e[33m[Legend] '-' means line is in SAVED but MISSING in RUNNING."
+
+        echo -e "         '+' means line is in RUNNING but NOT SAVED to disk.\e[0m\n"
+
         diff -u "$SAVED_CONF" "$RUN_CONF" | grep -E "^\+|^-" | grep -v "^---" | grep -v "^+++" || echo " -> Configs are identical."
+
     else
+
         echo " -> Could not locate either saved ns.conf or the running config output."
+
     fi
+
 }
+
+
 
 nssec() {
-    echo -e "\\n\\e[1m=== [SUSPICIOUS PROCESSES & BACKDOORS] ===\\e[0m"
-    echo -e "\\e[90m[Checking ps-aux* for curl, wget, python, bash...]\\e[0m"
+
+    echo -e "\n\e[1m=== [SUSPICIOUS PROCESSES & BACKDOORS] ===\e[0m"
+
+    echo -e "\e[90m[Checking ps-aux* for curl, wget, python, bash...]\e[0m"
+
     local SUSP=$(find . -name "ps-alux*" -o -name "ps-aux*" -exec grep -HinE "curl|sh |python|wget|bash" {} + 2>/dev/null | grep -v "mps")
+
     [ -n "$SUSP" ] && echo "$SUSP" || echo " -> Clean."
-    
-    echo -e "\\n\\e[1m=== [LOGON POINT FILES (Check for Web Shells)] ===\\e[0m"
-    echo -e "\\e[90m[Checking /netscaler/logon/LogonPoint/a*...]\\e[0m"
+
+
+
+    echo -e "\n\e[1m=== [LOGON POINT FILES (Check for Web Shells)] ===\e[0m"
+
+    echo -e "\e[90m[Checking /netscaler/logon/LogonPoint/a*...]\e[0m"
+
     local LPOINT=$(find . -path "*/netscaler/logon/LogonPoint/a*" -ls 2>/dev/null)
+
     [ -n "$LPOINT" ] && echo "$LPOINT" || echo " -> Clean."
-    
-    echo -e "\\n\\e[1m=== [MANAGEMENT LOGINS (SSH/GUI)] ===\\e[0m"
-    echo -e "\\e[90m[Source: var/log/auth.log* | Top 10 Failed/Success Accounts & IPs]\\e[0m"
+
+
+
+    echo -e "\n\e[1m=== [MANAGEMENT LOGINS (SSH/GUI)] ===\e[0m"
+
+    echo -e "\e[90m[Source: var/log/auth.log* | Top 10 Failed/Success Accounts & IPs]\e[0m"
+
     local AUTH=$(find . -path "*/var/log/auth.log*")
+
     if [ -n "$AUTH" ]; then
-        echo -e "\\n[FAILED Attempts (Count | User/IP)]:"
+
+        echo -e "\n[FAILED Attempts (Count | User/IP)]:"
+
         local FAIL_AUTH=$(zgrep -iE "Failed password|authentication error" $AUTH 2>/dev/null | grep -oE "for [a-zA-Z0-9_-]+ from [0-9\.]+" | sort | uniq -c | sort -nr | head -n 10)
+
         [ -n "$FAIL_AUTH" ] && echo "$FAIL_AUTH" || echo " -> No failures found."
-        
-        echo -e "\\n[SUCCESSFUL Logins (Count | User/IP)]:"
+
+
+
+        echo -e "\n[SUCCESSFUL Logins (Count | User/IP)]:"
+
         local SUCC_AUTH=$(zgrep -iE "Accepted password|session opened|Accepted publickey" $AUTH 2>/dev/null | grep -oE "for [a-zA-Z0-9_-]+ from [0-9\.]+" | sort | uniq -c | sort -nr | head -n 10)
+
         [ -n "$SUCC_AUTH" ] && echo "$SUCC_AUTH" || echo " -> No successful logins found."
+
     else
+
         echo " -> No auth.log files found."
+
     fi
 
-    echo -e "\\n\\e[1m=== [GATEWAY / AAA VPN LOGINS] ===\\e[0m"
-    echo -e "\\e[90m[Source: var/log/ns.log* | Top 10 Failed AAA Logins]\\e[0m"
+
+
+    echo -e "\n\e[1m=== [GATEWAY / AAA VPN LOGINS] ===\e[0m"
+
+    echo -e "\e[90m[Source: var/log/ns.log* | Top 10 Failed AAA Logins]\e[0m"
+
     local NSLOG=$(find . -path "*/var/log/ns.log*")
+
     if [ -n "$NSLOG" ]; then
+
         local VPN_FAIL=$(zgrep -i "LOGIN_FAILED" $NSLOG 2>/dev/null | grep -oE "User [^ ]+ - Client_ip [0-9\.]+" | sort | uniq -c | sort -nr | head -n 10)
+
         [ -n "$VPN_FAIL" ] && echo "$VPN_FAIL" || echo " -> No Gateway login failures found."
+
     else
+
         echo " -> No ns.log files found."
+
     fi
+
 }
+
+
 
 nscerts() {
-    echo -e "\\n\\e[1m=== [INSTANT SSL CERTIFICATE DECODER] ===\\e[0m"
-    echo -e "\\e[90m[Checking nsconfig/ssl/ for .cert, .crt, .pem...]\\e[0m"
-    local CERTS=$(find . -path "*/nsconfig/ssl/*" -type f \( -iname "*.cert" -o -iname "*.crt" -o -iname "*.pem" \) 2>/dev/null)
-    if [ -n "$CERTS" ]; then
-        echo "$CERTS" | while read cert; do
-            echo -e "\\n[FILE]: $cert"
-            openssl x509 -in "$cert" -noout -subject -issuer -dates 2>/dev/null || echo "  -> Not a valid x509 cert"
+
+    echo -e "\n\e[1m=== [SSL CERTIFICATE AUDIT (METADATA, CHAINS & BINDINGS)] ===\e[0m"
+
+    local MODE="summary"
+
+    local FILTER=""
+
+
+
+    case "$1" in
+
+        -b|--bindings) MODE="bindings"; FILTER="$2" ;;
+
+        -e|--expired)  MODE="expired";  FILTER="$2" ;;
+
+        -h|--help)
+
+            echo "Usage:"
+
+            echo "  nscerts                 -> Status summary of all certs + bindings for any EXPIRED certs"
+
+            echo "  nscerts <name>          -> Full details, cert chain, and vServer bindings for <name>"
+
+            echo "  nscerts -b [name]       -> Show all cert chains and vServer/service bindings (optional filter)"
+
+            echo "  nscerts -e              -> Show only EXPIRED certs and where they are bound"
+
+            return 0
+
+            ;;
+
+        *) FILTER="$1" ;;
+
+    esac
+
+
+
+    local SHOWCMDS=$(find . -type f \( -name "showcmds.txt" -o -name "nsout" \) 2>/dev/null | head -n 1)
+
+    local CONF=$(find . -type f -path "*/nsconfig/ns.conf" 2>/dev/null | head -n 1)
+
+
+
+    _show_chain_and_bindings() {
+
+        local cname="$1"
+
+        [ -z "$CONF" ] && return
+
+
+
+        local chain="$cname"
+
+        local curr="$cname"
+
+        local depth=0
+
+        while [ $depth -lt 5 ]; do
+
+            local next=$(awk -v c="$curr" '$1=="link" && $2=="ssl" && $3=="certKey" && $4==c {print $5; exit}' "$CONF" 2>/dev/null)
+
+            [ -z "$next" ] && break
+
+            chain="$chain -> $next"
+
+            curr="$next"
+
+            depth=$((depth + 1))
+
         done
-    else
-        echo " -> No SSL certificates found in nsconfig/ssl/."
+
+        if [ "$chain" != "$cname" ]; then
+
+            echo -e "    \e[36m[Chain]   :\e[0m $chain"
+
+        else
+
+            echo -e "    \e[90m[Chain]   : Not linked (standalone or root)\e[0m"
+
+        fi
+
+
+
+        local binds=$(grep -E "^bind ssl (vserver|service|serviceGroup) .* -certkeyName $cname(\s|$)" "$CONF" 2>/dev/null | awk '{print $3 " (" $4 ")"}')
+
+        if [ -n "$binds" ]; then
+
+            echo "$binds" | while read -r b; do
+
+                echo -e "    \e[32m[Bound To]:\e[0m $b"
+
+            done
+
+        else
+
+            echo -e "    \e[90m[Bound To]: Unused (not bound in ns.conf)\e[0m"
+
+        fi
+
+    }
+
+
+
+    if [ "$MODE" == "bindings" ]; then
+
+        if [ -z "$CONF" ]; then echo " -> ns.conf not found."; return 1; fi
+
+        echo -e "\e[90m[Source]: $CONF\e[0m\n"
+
+
+
+        echo -e "\e[1m[Certificate Chains (link ssl certKey)]:\e[0m"
+
+        local LINKS=$(grep -iE "^link ssl certKey " "$CONF" | grep -i "${FILTER:-.}")
+
+        [ -n "$LINKS" ] && echo "$LINKS" | awk '{print "  " $4 " -> " $5}' || echo "  -> None found."
+
+
+
+        echo -e "\n\e[1m[Active SSL Bindings (vServer / Service)]:\e[0m"
+
+        local BINDS=$(grep -iE "^bind ssl (vserver|service|serviceGroup) .* -certkeyName " "$CONF" | grep -i "${FILTER:-.}")
+
+        [ -n "$BINDS" ] && echo "$BINDS" | awk '{
+
+            for(i=1;i<=NF;i++) if($i=="-certkeyName") ck=$(i+1);
+
+            printf "  %-12s %-35s -> %s\n", "["$3"]", $4, ck
+
+        }' || echo "  -> None found."
+
+        return 0
+
     fi
+
+
+
+    if [ -n "$SHOWCMDS" ] && grep -qi "show ssl certKey" "$SHOWCMDS" 2>/dev/null; then
+
+        echo -e "\e[90m[Source]: $SHOWCMDS -> 'show ssl certKey'\e[0m\n"
+
+        local CERT_BLOCK
+
+        CERT_BLOCK=$(awk '
+
+            /show ssl certKey/ { flag=1; next }
+
+            flag && (/^exec:|^>|^ Done$/) { exit }
+
+            flag { print }
+
+        ' "$SHOWCMDS")
+
+
+
+        if [ -n "$FILTER" ]; then
+
+            local MATCHED_NAMES=$(echo "$CERT_BLOCK" | grep -i "Name:" | grep -i "$FILTER" | sed -E 's/.*Name:[[:space:]]*//' | tr -d '\r')
+
+            if [ -z "$MATCHED_NAMES" ]; then
+
+                echo " -> No certKey matching '$FILTER'."
+
+                return 0
+
+            fi
+
+            echo "$CERT_BLOCK" | grep -i -C 4 "$FILTER"
+
+            echo -e "\n\e[1m[Chains & Bindings for Matched Certs]:\e[0m"
+
+            while read -r cname; do
+
+                [ -z "$cname" ] && continue
+
+                echo -e "  \e[1m$cname\e[0m"
+
+                _show_chain_and_bindings "$cname"
+
+            done <<< "$MATCHED_NAMES"
+
+            return 0
+
+        fi
+
+
+
+        while IFS='|' read -r cname status; do
+
+            [ -z "$cname" ] && continue
+
+            if [[ "$status" == *"Expired"* ]]; then
+
+                echo -e "\e[31m  [EXPIRED] $cname | $status\e[0m"
+
+                _show_chain_and_bindings "$cname"
+
+            elif [ "$MODE" != "expired" ]; then
+
+                if [[ "$status" =~ Days\ to\ expiration:[[:space:]]*[0-9]{1,2}\) ]]; then
+
+                    echo -e "\e[33m  [SOON]    $cname | $status\e[0m"
+
+                else
+
+                    echo -e "  [VALID]   $cname | $status"
+
+                fi
+
+            fi
+
+        done < <(echo "$CERT_BLOCK" | awk '
+
+            /Name:/   { gsub(/.*Name:[[:space:]]*/, ""); gsub(/\r/, ""); name=$0 }
+
+            /Status:/ { gsub(/^[[:space:]]*/, ""); gsub(/\r/, ""); print name "|" $0 }
+
+        ')
+
+    else
+
+        echo -e "\e[90m['show ssl certKey' not found -- showing chains & bindings from ns.conf]\e[0m"
+
+        nscerts -b "$FILTER"
+
+    fi
+
 }
+
+
+
+# --- SAFE STREAMING PAGER HELPER (Prevents SSH/Terminal Floods) ---
+
+_nspage() {
+
+    local first_line
+
+    if IFS= read -r first_line; then
+
+        { printf '%s\n' "$first_line"; cat; } | less -SRFX
+
+    else
+
+        echo " -> None found."
+
+    fi
+
+}
+
+
 
 nsps() {
-    echo -e "\\n\\e[1m[Hunting processes in ps-alux* or ps-aux*...]\\e[0m"
-    if [ -z "$1" ]; then 
+
+    echo -e "\n\e[1m[Hunting processes in ps-alux* or ps-aux*...]\e[0m"
+
+    if [ -z "$1" ]; then
+
         local PS_FILE=$(find . -name "ps-alux*" -o -name "ps-aux*" 2>/dev/null | head -n 1)
-        if [ -n "$PS_FILE" ]; then 
-            cat "$PS_FILE"
-        else 
-            echo " -> No ps output file found in bundle."
-        fi
-    else 
-        local MAT=$(find . -name "ps-alux*" -o -name "ps-aux*" -exec grep -HinE "$1" {} + 2>/dev/null)
-        [ -n "$MAT" ] && echo "$MAT" || echo " -> No matches found for '$1'."
+
+        [ -n "$PS_FILE" ] && less -SRFX "$PS_FILE" || echo " -> No ps output file found in bundle."
+
+    else
+
+        find . \( -name "ps-alux*" -o -name "ps-aux*" \) -exec grep -HinE "$1" {} + 2>/dev/null | _nspage
+
     fi
+
 }
 
-# --- SMART GREP FUNCTIONS (Replaced Aliases for Local Scope Support) ---
+
+
+# --- SMART GREP FUNCTIONS (Streamed & Pager-Safe) ---
+
 nscrashes() {
-    echo -e "\\n\\e[1m[Hunting Core/Crash Dumps in /var/crash and /var/core...]\\e[0m"
-    local CR=$(find . -type f -path "*/var/crash/*" -o -path "*/var/core/*" -exec ls -lah {} + 2>/dev/null | grep -v "directory_listing.txt")
-    [ -n "$CR" ] && echo "$CR" || echo " -> None found."
+
+    echo -e "\n\e[1m[Hunting Core/Crash Dumps in /var/crash and /var/core...]\e[0m"
+
+    find . -type f \( -path "*/var/crash/*" -o -path "*/var/core/*" \) -exec ls -lah {} + 2>/dev/null | grep -v "directory_listing.txt" | _nspage
+
 }
+
 nsboot() {
-    echo -e "\\n\\e[1m[Hunting Reboots & Panics in /var/log/messages* & dmesg*...]\\e[0m"
-    local BT=$(find . -path "*/var/log/messages*" -o -path "*/var/nslog/dmesg*" -exec zgrep -HinE "booting|FreeBSD|panic|reboot" {} + 2>/dev/null)
-    [ -n "$BT" ] && echo "$BT" || echo " -> None found."
+
+    echo -e "\n\e[1m[Hunting Reboots & Panics in /var/log/messages* & dmesg*...]\e[0m"
+
+    find . \( -path "*/var/log/messages*" -o -path "*/var/nslog/dmesg*" \) -exec zgrep -HinE "booting|FreeBSD|panic|reboot" {} + 2>/dev/null | _nspage
+
 }
+
 nsnotice() {
-    echo -e "\\n\\e[1m[Hunting Monitor UP/DOWN Flaps in /var/log/notice.log*...]\\e[0m"
-    local NO=$(find . -path "*/var/log/notice.log*" -exec zgrep -HinE "DOWN|UP" {} + 2>/dev/null | grep -iE "monitor|service|server")
-    [ -n "$NO" ] && echo "$NO" || echo " -> None found."
+
+    echo -e "\n\e[1m[Hunting Monitor UP/DOWN Flaps in /var/log/notice.log*...]\e[0m"
+
+    find . -path "*/var/log/notice.log*" -exec zgrep -HinE "DOWN|UP" {} + 2>/dev/null | grep -iE "monitor|service|server" | _nspage
+
 }
+
 nswaf() {
-     echo -e "\\n\\e[1m[Hunting AppFW & Bot Blocks in /var/log/ns.log*...]\\e[0m"
-     find . -path "*/var/log/ns.log*" -exec zgrep -HinE "APPFW|BOT" {} + 2>/dev/null
- }
+
+    echo -e "\n\e[1m[Hunting AppFW & Bot Blocks in /var/log/ns.log*...]\e[0m"
+
+    find . -path "*/var/log/ns.log*" -exec zgrep -HnE "APPFW_[A-Z_]+|BOT_[A-Z_]+" {} + 2>/dev/null | grep -i "${1:-.}" | _nspage
+
+}
+
 nsauth() {
-    echo -e "\\n\\e[1m[Hunting AAA, SAML & LDAP Logins in /var/log/ns.log*...]\\e[0m"
-    local AU=$(find . -path "*/var/log/ns.log*" -exec zgrep -HinE "AAA|SAML|LDAP|LOGIN|EPA" {} + 2>/dev/null)
-    [ -n "$AU" ] && echo "$AU" || echo " -> None found."
+
+    echo -e "\n\e[1m[Hunting AAA, SAML & LDAP Logins in /var/log/ns.log*...]\e[0m"
+
+    find . -path "*/var/log/ns.log*" -exec zgrep -HinE "AAA|SAML|LDAP|LOGIN|EPA" {} + 2>/dev/null | grep -i "${1:-.}" | _nspage
+
 }
+
 nsvpn() {
-    echo -e "\\n\\e[1m[Hunting SSLVPN & ICA drops in /var/log/ns.log*...]\\e[0m"
-    local VP=$(find . -path "*/var/log/ns.log*" -exec zgrep -HinE "sslvpn|STA ticket|ICA" {} + 2>/dev/null)
-    [ -n "$VP" ] && echo "$VP" || echo " -> None found."
+
+    echo -e "\n\e[1m[Hunting SSLVPN & ICA drops in /var/log/ns.log*...]\e[0m"
+
+    find . -path "*/var/log/ns.log*" -exec zgrep -HinE "sslvpn|STA ticket|ICA" {} + 2>/dev/null | grep -i "${1:-.}" | _nspage
+
 }
+
 nshttp() {
-    echo -e "\\n\\e[1m[Hunting HTTP 5xx Gateway Errors in httperror.log*...]\\e[0m"
-    local HT=$(find . -path "*/var/log/httperror.log*" -exec zgrep -HinE " 5[0-9]{2} " {} + 2>/dev/null)
-    [ -n "$HT" ] && echo "$HT" || echo " -> None found."
+
+    echo -e "\n\e[1m[Hunting HTTP 5xx Gateway Errors in httperror.log*...]\e[0m"
+
+    find . -path "*/var/log/httperror.log*" -exec zgrep -HinE " 5[0-9]{2} " {} + 2>/dev/null | grep -i "${1:-.}" | _nspage
+
 }
+
 nsapi() {
-    echo -e "\\n\\e[1m[Hunting Nitro API Calls in nitro.log*...]\\e[0m"
-    local AP=$(find . -path "*/var/log/nitro.log*" -exec zgrep -HinE "login|error|fail" {} + 2>/dev/null)
-    [ -n "$AP" ] && echo "$AP" || echo " -> None found."
+
+    echo -e "\n\e[1m[Hunting Nitro API Calls in nitro.log*...]\e[0m"
+
+    find . -path "*/var/log/nitro.log*" -exec zgrep -HinE "login|error|fail" {} + 2>/dev/null | grep -i "${1:-.}" | _nspage
+
 }
+
 nsoffline() {
-    echo -e "\\n\\e[1m[Dumping pre-extracted newnslog events from offline_analysis...]\\e[0m"
-    local OF=$(find . -path "*/offline_analysis/event_newnslog*" -exec cat {} + 2>/dev/null)
-    [ -n "$OF" ] && echo "$OF" || echo " -> None found."
+
+    echo -e "\n\e[1m[Dumping pre-extracted newnslog events from offline_analysis...]\e[0m"
+
+    find . -path "*/offline_analysis/event_newnslog*" -exec cat {} + 2>/dev/null | _nspage
+
 }
 
+
+
 # --------------------------------------------------------------------
-# 5. INTERACTIVE LOG SEARCH & VIEWER
+
+# 5. INTERACTIVE LOG SEARCH, VIEWERS & UTILITIES
+
 # --------------------------------------------------------------------
-nscfg() { 
-    if [ -z "$1" ]; then 
-        local files=( $(find . -path "*/nsconfig/ns.conf*" | sort -V 2>/dev/null) )
+
+nscfg() {
+
+    if [ -z "$1" ]; then
+
+        local files=( $(find . -path "*/nsconfig/ns.conf*" 2>/dev/null | sort -V) )
+
         if [ ${#files[@]} -eq 0 ]; then echo "No ns.conf files found."; return; fi
+
         for i in "${!files[@]}"; do
-            echo -e "\\n\\e[1m==========================================================\\e[0m"
-            echo -e "\\e[1m [DUMPING: ${files[$i]}] \\e[0m"
-            echo -e "\\e[1m==========================================================\\e[0m"
-            cat "${files[$i]}"
+
+            echo -e "\n\e[1m[OPENING IN LESS: ${files[$i]}]\e[0m"
+
+            less -SR "${files[$i]}"
+
             if [ $i -lt $(( ${#files[@]} - 1 )) ]; then
-                read -p "Press [Enter] to flood the next older file (${files[$((i+1))]}), or type 'q' to quit: " choice
-                if [[ "$choice" == "q" || "$choice" == "Q" ]]; then echo "Exiting..."; break; fi
+
+                read -r -p "Press [Enter] to open next older file (${files[$((i+1))]}), or 'q' to quit: " choice
+
+                [[ "$choice" == "q" || "$choice" == "Q" ]] && break
+
             fi
+
         done
-    else 
-        local MAT=$(find . -path "*/nsconfig/ns.conf*" -exec grep -HinE "$1" {} + 2>/dev/null)
-        [ -n "$MAT" ] && echo "$MAT" || echo " -> No matches found."
-    fi 
+
+    else
+
+        find . -path "*/nsconfig/ns.conf*" -exec grep -HinE "$1" {} + 2>/dev/null | _nspage
+
+    fi
+
 }
 
-nslg() { 
-    if [ -z "$1" ]; then 
-        local files=( $(find . -path "*/var/log/ns.log*" | sort -V 2>/dev/null) )
+
+
+nslg() {
+
+    if [ -z "$1" ]; then
+
+        local files=( $(find . -path "*/var/log/ns.log*" 2>/dev/null | sort -V) )
+
         if [ ${#files[@]} -eq 0 ]; then echo "No ns.log files found."; return; fi
+
         for i in "${!files[@]}"; do
-            echo -e "\\n\\e[1m==========================================================\\e[0m"
-            echo -e "\\e[1m [DUMPING: ${files[$i]}] \\e[0m"
-            echo -e "\\e[1m==========================================================\\e[0m"
-            zcat -f "${files[$i]}"
+
+            echo -e "\n\e[1m[OPENING IN LESS: ${files[$i]}]\e[0m"
+
+            zcat -f "${files[$i]}" | less -SR
+
             if [ $i -lt $(( ${#files[@]} - 1 )) ]; then
-                read -p "Press [Enter] to flood the next older log (${files[$((i+1))]}), or type 'q' to quit: " choice
-                if [[ "$choice" == "q" || "$choice" == "Q" ]]; then echo "Exiting..."; break; fi
+
+                read -r -p "Press [Enter] to open next older log (${files[$((i+1))]}), or 'q' to quit: " choice
+
+                [[ "$choice" == "q" || "$choice" == "Q" ]] && break
+
             fi
+
         done
-    else 
-        local MAT=$(find . -path "*/var/log/ns.log*" -exec zgrep -HinE "$1" {} + 2>/dev/null)
-        [ -n "$MAT" ] && echo "$MAT" || echo " -> No matches found."
-    fi 
+
+    else
+
+        find . -path "*/var/log/ns.log*" -exec zgrep -HinE "$1" {} + 2>/dev/null | _nspage
+
+    fi
+
 }
 
-nsroute() { if [ -z "$1" ]; then local RO=$(find . -name "netstat-rn.out" -exec cat {} + 2>/dev/null); [ -n "$RO" ] && echo "$RO" || echo "-> Not found."; else local MAT=$(find . -name "netstat-rn.out" -exec grep -HinE "$1" {} + 2>/dev/null); [ -n "$MAT" ] && echo "$MAT" || echo "-> No matches."; fi; }
-nstime(){ local MAT=$(find . -path "*/var/log/ns.log*" -o -path "*/var/log/messages*" -exec zgrep -HinE "$1" {} + 2>/dev/null); [ -n "$MAT" ] && echo "$MAT" || echo "-> No matches."; }
-mpslg() { local MAT=$(find . -path "*/var/mps/log/*" -o -path "*/var/sdc/log/*" -type f -exec zgrep -HinE "$1" {} + 2>/dev/null); [ -n "$MAT" ] && echo "$MAT" || echo "-> No matches."; }
+
+
+nsroute() {
+
+    if [ -z "$1" ]; then
+
+        find . -name "netstat-rn.out" -exec cat {} + 2>/dev/null | _nspage
+
+    else
+
+        find . -name "netstat-rn.out" -exec grep -HinE "$1" {} + 2>/dev/null | _nspage
+
+    fi
+
+}
+
+
+
+nstime() {
+
+    [ -z "$1" ] && { echo "Usage: nstime <timestamp_pattern>"; return 1; }
+
+    find . \( -path "*/var/log/ns.log*" -o -path "*/var/log/messages*" \) -exec zgrep -HinE "$1" {} + 2>/dev/null | _nspage
+
+}
+
+
+
+mpslg() {
+
+    [ -z "$1" ] && { echo "Usage: mpslg <pattern>"; return 1; }
+
+    find . \( -path "*/var/mps/log/*" -o -path "*/var/sdc/log/*" \) -type f -exec zgrep -HinE "$1" {} + 2>/dev/null | _nspage
+
+}
+
+
+
 cs() { cd "/upload/ftp/$1" 2>/dev/null || echo "Usage: cs <case_number>"; }
-ff()  { find . -type f -iname "*$1*"; }
-ft()  { grep -rni "$1" . ; }
+
+ff() { find . -type f -iname "*$1*" 2>/dev/null | _nspage; }
+
+ft() { [ -z "$1" ] && { echo "Usage: ft <text>"; return 1; }; grep -iIHrn --color=always -- "$1" . 2>/dev/null | _nspage; }
+
+
+
+# JSON pretty-printer (requires jq)
+
+if _have jq; then
+
+    alias jsonv='jq -C .'
+
+    json() { jq -C . "$@" | less -R; }
+
+fi
+
+
+
+# Completion bell & status notifier (Usage: nstriage_save; alert)
+
+alert() {
+
+    local rc=$?
+
+    if [ "$rc" -eq 0 ]; then
+
+        printf '\a\033[32m[DONE]\033[0m %s\n' "$(history 1 | sed 's/^ *[0-9]* *//')"
+
+    else
+
+        printf '\a\033[31m[FAIL %s]\033[0m %s\n' "$rc" "$(history 1 | sed 's/^ *[0-9]* *//')"
+
+    fi
+
+    return $rc
+
+}
+
+
 
 # --------------------------------------------------------------------
-# 6. CHEAT SHEETS
+
+# 6. PCAP & SSL/TLS DECRYPTION TOOLKIT (tshark / editcap)
+
 # --------------------------------------------------------------------
-nsusage() {
-    echo -e "\\n\\e[1m=======================================================================\\e[0m"
-    echo -e "\\e[1m [BASHRC TOOLKIT EXPLAINED] \\e[0m"
-    echo -e "\\e[1m=======================================================================\\e[0m"
-    
-    echo -e "\\n\\e[1m[Core Tools]\\e[0m"
-    echo "  nstriage      : Runs an automated diagnostic scan across /var, messages, ns.log, and telemetry to hunt for crashes, disk space issues, HA failovers, WAF drops, and AAA failures."
-    echo "  nstriage_save : Runs nstriage and saves the output to a text file for your case notes."
-    echo "  sysinfo       : Analyzes os-release, dmidecode, and showcmds to determine the exact Hardware Platform (VPX/MPX/BLX), Version, and Uptime."
-    echo "  nsips         : Parses ns.conf to extract all NSIPs, SNIPs, VIPs, and backend server IPs. Perfect for building Wireshark filters."
-    echo "  nsdiff        : Compares the saved ns.conf against the running config to reveal unsaved customer changes."
-    
-    echo -e "\\n\\e[1m[Security & Licensing]\\e[0m"
-    echo "  nssec         : Hunts for web shells in LogonPoint, suspicious bash commands (curl/python), and lists the Top 10 Failed/Success management logins from auth.log."
-    echo "  nscerts       : Finds and decodes every SSL certificate in the bundle (Expiration & Issuer)."
-    echo "  nslic         : Parses 'show ns license' output, checks for deprecated .lic files, and hunts for grace-period expiration errors in the logs."
-    
-    echo -e "\\n\\e[1m[Smart Log Extractors]\\e[0m"
-    echo "  nscrashes     : Lists all physical core/crash dumps in /var/crash/ and /var/core/."
-    echo "  nsboot        : Hunts for panics and reboots in messages and dmesg."
-    echo "  nsnotice      : Hunts for backend monitor UP/DOWN flaps in notice.log."
-    echo "  nswaf         : Extracts AppFW and Bot Management blocks from ns.log."
-    echo "  nsauth        : Extracts AAA, SAML, and LDAP failures from ns.log."
-    echo "  nsvpn         : Extracts SSLVPN and ICA drops from ns.log."
-    echo "  nshttp        : Extracts HTTP 5xx errors from httperror.log."
-    echo "  nsapi         : Extracts Nitro API errors from nitro.log."
-    echo "  nsoffline     : Dumps HA events from the offline_analysis folder (faster than nsconmsg)."
-    
-    echo -e "\\n\\e[1m[Interactive Pagers & Utilities]\\e[0m"
-    echo "  nscfg <text>  : Interactive pager for ns.conf. If <text> is provided, searches all archived ns.conf files."
-    echo "  nslg <text>   : Interactive pager for ns.log. Seamlessly decompresses .gz logs. If <text> is provided, zgreps across all logs."
-    echo "  nsps <text>   : Prints process lists. If <text> is provided, searches processes."
-    echo "  nsroute <txt> : Checks routing tables. If <text> is provided, searches routes."
-    echo "  nstime <time> : Searches both messages and ns.log for a specific timestamp."
-    echo -e "\\e[1m=======================================================================\\e[0m\\n"
+
+_have capinfos && alias pcapinfo='capinfos'
+
+_have mergecap && alias pcapmerge='mergecap -w'
+
+_have editcap  && alias pcap-ssl='editcap --inject-secrets tls'
+
+
+
+if _have tshark; then
+
+    pcap-http() {
+
+        tshark -r "$1" -Y 'http.request' -T fields -E header=y -E separator=, \
+
+            -e frame.time -e ip.src -e ip.dst -e http.request.method -e http.host -e http.request.uri
+
+    }
+
+    pcap-sni() {
+
+        tshark -r "$1" -Y 'tls.handshake.type==1' -T fields -E header=y -E separator=, \
+
+            -e ip.src -e ip.dst -e tls.handshake.version -e tls.handshake.extensions_server_name
+
+    }
+
+    pcap-conv() { tshark -r "$1" -q -z conv,tcp; }
+
+    pcap-endp() { tshark -r "$1" -q -z endpoints,ip; }
+
+fi
+
+
+
+# Validated TLS-secret injection into .pcapng
+
+pcap-inject() {
+
+    if [ $# -ne 2 ] && [ $# -ne 3 ]; then
+
+        echo "Usage: pcap-inject <ssl_keys_file> <input_pcap> [output_pcapng]"
+
+        echo "Omit the 3rd arg to reuse the input name with a .pcapng extension"
+
+        return 1
+
+    fi
+
+    if ! _have editcap; then echo "[ERROR] editcap not found (pkg tshark)"; return 1; fi
+
+
+
+    local ssl_keys="$1" input_pcap="$2" out="${3:-}"
+
+    [ -r "$ssl_keys" ]   || { echo "[ERROR] SSL keys file not readable: $ssl_keys"; return 1; }
+
+    [ -r "$input_pcap" ] || { echo "[ERROR] Input capture not readable: $input_pcap"; return 1; }
+
+
+
+    if [ -z "$out" ]; then
+
+        case "$input_pcap" in *.*) out="${input_pcap%.*}.pcapng" ;; *) out="${input_pcap}.pcapng" ;; esac
+
+    fi
+
+    if [ "$out" -ef "$input_pcap" ]; then echo "[ERROR] output would overwrite the input capture"; return 1; fi
+
+
+
+    if [ -e "$out" ]; then
+
+        local confirm
+
+        printf '\033[33m[?] %s exists. Overwrite? (y/N) \033[0m' "$out"
+
+        IFS= read -r confirm </dev/tty || return 1
+
+        case "$confirm" in [yY]|[yY][eE][sS]) ;; *) echo "Aborted."; return 1 ;; esac
+
+    fi
+
+
+
+    editcap --inject-secrets "tls,$ssl_keys" "$input_pcap" "$out"
+
+    local rc=$?
+
+    if [ $rc -eq 0 ]; then
+
+        printf '\n\033[32m[OK] created %s\033[0m\n' "$out"
+
+        echo "   input : $input_pcap"
+
+        echo "   keys  : $ssl_keys"
+
+        echo "   size  : $(du -h "$out" 2>/dev/null | awk '{print $1}')"
+
+        _have capinfos && echo "   verify: capinfos '$out'"
+
+    else
+
+        printf '\n\033[31m[FAIL] editcap exit %s\033[0m\n' "$rc"
+
+        echo "   editcap --inject-secrets tls,$ssl_keys $input_pcap $out"
+
+    fi
+
+    return $rc
+
 }
+
+
+
+_pcap_inject_complete() {
+
+    local cur="${COMP_WORDS[COMP_CWORD]}"
+
+    COMPREPLY=()
+
+    compopt -o filenames 2>/dev/null
+
+    case "$COMP_CWORD" in
+
+        1) mapfile -t COMPREPLY < <(compgen -d -- "$cur"; compgen -f -X '!*.@(sslkeys|keys|log|txt)' -- "$cur") ;;
+
+        2) mapfile -t COMPREPLY < <(compgen -d -- "$cur"; compgen -f -X '!*.@(pcap|pcapng|cap|trace|enc)' -- "$cur") ;;
+
+        *) mapfile -t COMPREPLY < <(compgen -f -- "$cur") ;;
+
+    esac
+
+}
+
+complete -F _pcap_inject_complete pcap-inject 2>/dev/null
+
+
+
+# --------------------------------------------------------------------
+
+# 7. CHEAT SHEETS (nsusage & lcsh)
+
+# --------------------------------------------------------------------
+
+nsusage() {
+
+    echo -e "\n\e[1m=======================================================================\e[0m"
+
+    echo -e "\e[1m [BASHRC TOOLKIT EXPLAINED -- OFFLINE BUNDLE ANALYSIS] \e[0m"
+
+    echo -e "\e[1m=======================================================================\e[0m"
+
+
+
+    echo -e "\n\e[1m[Core Triage & Discovery]\e[0m"
+
+    echo "  nstriage [-n]         : Master scan (Disk, Cores, ARP, CPU/Mem, Limits, HA, AAA, WAF, SSL) + Phase 2 'show' suite (-n skips Phase 2)."
+
+    echo "  nstriage_save         : Runs nstriage and saves clean output to nstriage_output.txt."
+
+    echo "  nsshow [-gz]          : Runs Phase 2 auto-detected 'show' suite (ADC/ADM/SDX) with spinner & 's' to skip."
+
+    echo "  allnewnslog [sec]     : Loops through all rotated newnslog* dirs and runs nsconmsg with timestamps (default 300s)."
+
+    echo "  sysinfo               : Hardware/Platform (VPX/MPX/SDX/BLX/ADM), Version, Serial, Host ID, HA State, CPU/RAM."
+
+    echo "  nsips [opt|filter]    : Full topology. Use 'nsips <vip>' to trace CS->LB->Backend, '-v' VIPs, '-s' SNIPs/VLANs, '-w <vip>' Wireshark filter."
+
+    echo "  nslist [opt|name]     : Inventory of vServers (-v), Services (-s), ServiceGroups (-g), or full detail/bindings (-d <name>)."
+
+    echo "  nsha                  : Parses HA node state, sync failures, and newnslog HA transitions."
+
+    echo "  nsdiff                : Diffs saved ns.conf vs running config to catch unsaved changes."
+
+
+
+    echo -e "\n\e[1m[Security, SSL & Licensing]\e[0m"
+
+    echo "  nscerts [opt|name]    : SSL cert status summary + expired bindings. Use '<name>' for chain/bindings, '-b' all bindings, '-e' expired only."
+
+    echo "  nssec                 : Hunts suspicious processes, LogonPoint web shells, and Top 10 Failed/Success SSH & AAA logins."
+
+    echo "  nslic                 : Audits 'show ns license', deprecated .lic files, and expiration/grace warnings."
+
+
+
+    echo -e "\n\e[1m[Smart Log Extractors (All Pager-Safe via less)]\e[0m"
+
+    echo "  nscrashes / nsboot    : Lists core/crash dumps (/var/crash, /var/core) | Hunts reboots & panics (messages, dmesg)."
+
+    echo "  nsnotice / nsoffline  : Monitor UP/DOWN flaps (notice.log) | Pre-extracted HA events (offline_analysis)."
+
+    echo "  nswaf [filter]        : AppFW & Bot blocks in ns.log* (optional keyword filter)."
+
+    echo "  nsauth [filter]       : AAA, SAML, LDAP, EPA & login events in ns.log*."
+
+    echo "  nsvpn [filter]        : SSLVPN, STA ticket & ICA drops in ns.log*."
+
+    echo "  nshttp / nsapi [flt]  : HTTP 5xx errors (httperror.log*) | Nitro API errors (nitro.log*)."
+
+
+
+    echo -e "\n\e[1m[PCAP & TLS Decryption (tshark / editcap)]\e[0m"
+
+    echo "  pcap-inject <k> <in>  : Embeds SSL master keys into a .pcapng for instant Wireshark decryption."
+
+    echo "  pcap-sni / pcap-http  : Lists TLS ClientHello SNI hostnames | Lists HTTP requests (method, host, URI)."
+
+    echo "  pcap-conv / pcap-endp : TCP conversation summary | IP endpoint summary."
+
+    echo "  pcapinfo / pcapmerge  : Trace stats (capinfos) | Merge traces (mergecap -w out.pcap in1 in2)."
+
+
+
+    echo -e "\n\e[1m[Interactive Viewers & Utilities]\e[0m"
+
+    echo "  nscfg / nslg [text]   : Interactive pager for ns.conf* / ns.log* (auto-unzips .gz). Pass <text> to search all."
+
+    echo "  nsps / nsroute [txt]  : Process list (ps-aux*) | Routing table (netstat-rn.out)."
+
+    echo "  nstime <ts> / mpslg   : Search ns.log*+messages* by timestamp | Search ADM logs (var/mps/log, var/sdc/log)."
+
+    echo "  cs <case> / ff / ft   : Jump to /upload/ftp/<case> | Find filename | Binary-safe recursive text search."
+
+    echo "  json <file> / alert   : Pretty-print JSON with jq + less | Beep & print [DONE]/[FAIL] (e.g. nstriage_save; alert)."
+
+    echo "  lcsh                  : Print the Live NetScaler Troubleshooting Cheat Sheet."
+
+    echo -e "\e[1m=======================================================================\e[0m\n"
+
+}
+
+
 
 lcsh() {
-    echo -e "\\n\\e[1m=======================================================================\\e[0m"
-    echo -e "\\e[1m [LIVE TROUBLESHOOTING CHEAT SHEET] \\e[0m"
-    echo -e "\\e[1m=======================================================================\\e[0m"
-    
-    echo -e "\\n\\e[1m[1. System & Licensing (NetScaler CLI)]\\e[0m"
-    echo "  show hardware              -> Get Platform (VPX/MPX), CPU, and Serial Number."
-    echo "  show version               -> Get exact firmware version."
-    echo "  show ha node               -> Check Master/Secondary state."
-    echo "  show ha syncFailures       -> Check config sync issues."
-    echo "  show ns license            -> Check active features and limits."
-    echo "  show ns licenseparameters  -> Check license server allocation."
-    echo "  show ns licenseservers     -> Verify connection to ADM/Licensing server."
-    
-    echo -e "\\n\\e[1m[2. Telemetry (FreeBSD Shell - /var/nslog/newnslog)]\\e[0m"
+
+    echo -e "\n\e[1m=======================================================================\e[0m"
+
+    echo -e "\e[1m [LIVE NETSCALER TROUBLESHOOTING CHEAT SHEET] \e[0m"
+
+    echo -e "\e[1m=======================================================================\e[0m"
+
+
+
+    echo -e "\n\e[1m[1. Baseline & Licensing (NetScaler CLI)]\e[0m"
+
+    echo "  show version / show hardware / show system / show ns ip"
+
+    echo "  stat system / show cpu / show memory / show ha node / show ha syncFailures"
+
+    echo "  show ns license / show ns licenseparameters / show ns licenseservers"
+
+    echo "  show interface all / show route / show arp / show ntp server"
+
+
+
+    echo -e "\n\e[1m[2. Telemetry (FreeBSD Shell - /var/nslog/newnslog)]\e[0m"
+
     echo "  nsconmsg -d event          -> Watch HA state changes and entity UP/DOWN events live."
+
     echo "  nsconmsg -d consmsg        -> Watch for live system panics, memory warnings, or hardware faults."
+
     echo "  nsconmsg -K newnslog -s totaled -d statns | grep -iE 'err|drop|fail'"
-    echo "                             -> Shows total hardware packets dropped (CPU, Memory, NICs) over log cycle."
+
+    echo "                             -> Total hardware/CPU/mem/NIC drops over current log cycle."
+
     echo "  nsconmsg -K newnslog -s ConLb=10.0.0.5 -d oldconmsg"
-    echo "                             -> Find why a specific backend server IP (10.0.0.5) was marked down."
-    
-    echo -e "\\n\\e[1m[3. Live Log Tailing (FreeBSD Shell)]\\e[0m"
+
+    echo "                             -> Find why a specific backend server IP was marked down."
+
+
+
+    echo -e "\n\e[1m[3. Live Log Tailing & Auth Debug (FreeBSD Shell)]\e[0m"
+
+    echo "  cat /tmp/aaad.debug                                           -> Watch live LDAP/SAML/RADIUS auth."
+
     echo "  tail -f /var/log/ns.log | grep -iE 'AAA|SAML|LOGIN|EPA|sslvpn' -> Watch Gateway Auth."
-    echo "  tail -f /var/log/ns.log | grep -iE 'APPFW|BOT'                 -> Watch WAF Blocks."
+
+    echo "  tail -f /var/log/ns.log | grep -iE 'APPFW|BOT'                 -> Watch WAF/Bot Blocks."
+
     echo "  tail -f /var/log/notice.log | grep -iE 'DOWN|UP'               -> Watch Monitor Flaps."
+
     echo "  tail -f /var/log/auth.log                                      -> Watch SSH/GUI Logins."
-    
-    echo -e "\\n\\e[1m[4. Packet Tracing (FreeBSD Shell)]\\e[0m"
-    echo "  nstrace.sh -sz 0 -m LINK   -> Capture full-size packets, linking frontend to backend connections."
-    echo "  nstrace.sh -sz 0 -m LINK -f 'CONNECTION.IP.EQ(192.168.1.100)'"
-    echo "                             -> Trace a specific Client IP."
-    echo "  nstrace.sh -sz 0 -m LINK -d ENABLED -f 'CONNECTION.DSTIP.EQ(10.0.0.50) && CONNECTION.DSTPORT.EQ(443)'"
-    echo "                             -> Trace decrypted SSL traffic to a backend server."
-    echo "  (Press Ctrl+C to stop. Files saved in /var/nstrace/)"
-    
-    echo -e "\\n\\e[1m[5. OS Interventions (FreeBSD Shell)]\\e[0m"
-    echo "  df -h                      -> Check Disk Space (Watch /var)."
-    echo "  top / ps -aux | grep X     -> Check CPU usage per process."
-    echo "  netstat -rn                -> Check Routing Table."
-    echo "  kill -9 <PID>              -> Force kill zombie processes (e.g. aaad stuck at 100%)."
-    echo -e "\\e[1m=======================================================================\\e[0m\\n"
+
+
+
+    echo -e "\n\e[1m[4. SSL Decryption & Packet Tracing]\e[0m"
+
+    echo "  [CLI] set ns param -sslkey ALL                                 -> Enable SSL master key logging."
+
+    echo "  [CLI] start nstrace -size 0 -mode SSLKEYLOG                    -> Capture trace + SSL keys."
+
+    echo "  [CLI] stop nstrace                                             -> Stop trace (/var/nstrace/)."
+
+    echo "  [SH]  nstrace.sh -sz 0 -m LINK -f 'CONNECTION.IP.EQ(x.x.x.x)' -> Trace specific client IP."
+
+    echo "  [SH]  cat /var/nstrace/ssl_key.log > /var/tmp/sslkeys.log      -> Export keys for pcap-inject."
+
+
+
+    echo -e "\n\e[1m[5. GSLB & OS Interventions]\e[0m"
+
+    echo "  [CLI] show gslb site / show gslb service / show gslb monitor   -> Check MEP (TCP 3011/3009) & ADNS."
+
+    echo "  [SH]  df -h                                                    -> Check Disk Space (Watch /var)."
+
+    echo "  [SH]  top -b -n 1 / ps -aux | grep <proc>                      -> Check CPU usage per process."
+
+    echo "  [SH]  netstat -rn                                              -> Check Routing Table."
+
+    echo "  [SH]  kill -9 <PID>                                            -> Force kill zombie daemon (e.g. aaad)."
+
+    echo -e "\e[1m=======================================================================\e[0m\n"
+
 }
+
+
 
 nsusage
