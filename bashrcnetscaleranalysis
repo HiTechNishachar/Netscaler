@@ -1757,187 +1757,192 @@ nslic() {
 # --------------------------------------------------------------------
 
 nsdiff() {
-
     case "$1" in
-
         -h|--help)
-
             echo "Usage:"
-
-            echo "  nsdiff       -> Interactive 2-step config picker (saved, running, .0/.1/.bak, unified.conf)"
-
-            echo "  nsdiff -q    -> Quick 1-line check comparing saved ns.conf vs ns_running_config.conf"
-
+            echo "  nsdiff                 -> Interactive 2-step config picker (shows Version, Timestamp & Size)"
+            echo "  nsdiff -q              -> Quick non-interactive diff summary (Saved ns.conf vs Running config)"
+            echo "  nsdiff <fileA> <fileB> -> Direct colorized diff between two specific config files"
             return 0
-
             ;;
-
     esac
 
+    if declare -F _ns_ctx >/dev/null 2>&1; then
+        _ns_ctx || return 1
+    fi
+    local root="${_NS_ROOT:-.}"
 
+    # Extract NetScaler version from first 5 lines of a config file
+    local _ver _ts _sz _tag
+    local f c_ver c_ts c_sz c_tag
 
-    _ns_ctx || return 1
-
-
-
-    # Quick non-interactive mode (used by nstriage or fast checks)
-
+    # --- QUICK MODE (-q): Saved vs Running summary (used by nstriage) ---
     if [[ "$1" == "-q" || "$1" == "--quick" ]]; then
+        local saved="${_NS_CONF:-}"
+        [ -z "$saved" ] && saved=$(find "$root" -type f -path "*/nsconfig/ns.conf" 2>/dev/null | head -n 1)
+        local run=$(find "$root" -type f \( -iname "*ns_running_config.conf*" -o -iname "*runningconfig*.txt" \) 2>/dev/null | head -n 1)
 
-        local RUN_CONF=$(find "$_NS_ROOT" -maxdepth 3 -type f \( -iname "*ns_running_config.conf*" -o -iname "*runningconfig*.txt" \) 2>/dev/null | head -n 1)
-
-        local SAVED_CONF="$_NS_CONF"
-
-        if [ -n "$SAVED_CONF" ] && [ -n "$RUN_CONF" ]; then
-
-            local diff_cnt
-
-            diff_cnt=$(diff -u "$SAVED_CONF" "$RUN_CONF" 2>/dev/null | grep -E "^\+|^-" | grep -v "^---" | grep -v "^+++" | wc -l | tr -d ' ')
-
-            if [ "$diff_cnt" -gt 0 ]; then
-
-                echo "[WARNING] $diff_cnt unsaved config line(s) between ns.conf and running config (run 'nsdiff' to inspect)"
-
-                return 2
-
-            else
-
-                echo "OK (Saved and running configs are identical)"
-
-                return 0
-
-            fi
-
-        else
-
-            echo "Skipped (could not find both saved ns.conf and running config)"
-
-            return 1
-
+        if [ -z "$saved" ] || [ -z "$run" ]; then
+            echo " -> Saved or Running config not found for quick diff."
+            return 0
         fi
 
-    fi
-
-
-
-    # Interactive 2-step picker
-
-    local configs=()
-
-    local f
-
-    while IFS= read -r f; do
-
-        [ -n "$f" ] && configs+=("$f")
-
-    done < <(find "$_NS_ROOT" -maxdepth 3 -type f \( -path "*/nsconfig/ns.conf*" -o -path "*/nsconfig/unified.conf" -o -iname "*ns_running_config.conf*" -o -iname "*runningconfig*.txt" \) 2>/dev/null | sort -V)
-
-
-
-    if [ ${#configs[@]} -lt 2 ]; then
-
-        echo " -> Found fewer than 2 config files in $_NS_ROOT. Cannot compare."
-
-        return 1
-
-    fi
-
-
-
-    echo -e "\n\e[1m=== [INTERACTIVE CONFIG COMPARER — STEP 1: SELECT BASE (FROM)] ===\e[0m"
-
-    local i
-
-    for i in "${!configs[@]}"; do
-
-        local rel="${configs[$i]#$_NS_ROOT/}"
-
-        local sz=$(ls -lh "${configs[$i]}" 2>/dev/null | awk '{print $5}')
-
-        printf "  [%d] %-45s (%s)\n" "$((i + 1))" "$rel" "$sz"
-
-    done
-
-
-
-    local pick1=""
-
-    read -r -p "Select BASE config number (or 'q' to quit): " pick1 </dev/tty
-
-    if ! [[ "$pick1" =~ ^[0-9]+$ ]] || [ "$pick1" -lt 1 ] || [ "$pick1" -gt "${#configs[@]}" ]; then
-
-        echo "Cancelled."
-
+        local add_cnt rem_cnt
+        add_cnt=$(diff -u "$saved" "$run" 2>/dev/null | grep -cE '^\+[^+]')
+        rem_cnt=$(diff -u "$saved" "$run" 2>/dev/null | grep -cE '^-[^-]')
+        if [ "$add_cnt" -eq 0 ] && [ "$rem_cnt" -eq 0 ]; then
+            echo " -> Saved vs Running config: Identical (no unsaved changes)."
+        else
+            echo -e "\e[33m -> [WARNING]: Unsaved config drift detected (+${add_cnt} in running / -${rem_cnt} only in saved) -- run 'nsdiff' to inspect.\e[0m"
+        fi
         return 0
-
     fi
 
-    local file1="${configs[$((pick1 - 1))]}"
+    # --- DIRECT TWO-FILE MODE: nsdiff <fileA> <fileB> ---
+    local f1="" f2=""
+    if [ -n "$1" ] && [ -n "$2" ]; then
+        f1="$1"
+        f2="$2"
+        [ -r "$f1" ] || { echo "[ERROR] Cannot read: $f1"; return 1; }
+        [ -r "$f2" ] || { echo "[ERROR] Cannot read: $f2"; return 1; }
+    else
+        # --- INTERACTIVE 2-STEP PICKER ---
+        local configs=()
+        local vers=()
+        local times=()
+        local sizes=()
+        local tags=()
+        local rels=()
 
+        while IFS= read -r f; do
+            [ -n "$f" ] && [ -r "$f" ] || continue
+            configs+=("$f")
 
+            # 1. Version (e.g., NS14.1 Build 73.66)
+            c_ver=$(head -n 5 "$f" 2>/dev/null | grep -iE '^#.*(NS|BLX|NetScaler).*Build' | head -n 1 | tr -d '#\r' | xargs)
+            [ -z "$c_ver" ] && c_ver="Version N/A"
+            vers+=("$c_ver")
 
-    # Build remaining list excluding pick1
+            # 2. Timestamp: prefer NetScaler's internal '#Last modified' stamp, else file mtime (FreeBSD + Linux safe)
+            c_ts=$(head -n 5 "$f" 2>/dev/null | grep -i "Last modified" | head -n 1 | sed -E 's/^#[[:space:]]*Last modified[^,]*,[[:space:]]*//' | tr -d '\r' | xargs)
+            if [ -n "$c_ts" ]; then
+                c_ts="$c_ts (saved)"
+            else
+                c_ts=$(stat -f '%Sm' -t '%Y-%m-%d %H:%M' "$f" 2>/dev/null || stat -c '%y' "$f" 2>/dev/null | cut -c1-16)
+                c_ts="${c_ts:-Unknown time} (mtime)"
+            fi
+            times+=("$c_ts")
 
-    local rem=()
+            # 3. File size
+            c_sz=$(du -h "$f" 2>/dev/null | awk '{print $1}')
+            sizes+=("${c_sz:-?}")
 
-    for i in "${!configs[@]}"; do
+            # 4. Role tag
+            case "${f##*/}" in
+                *running*)      c_tag="RUNNING" ;;
+                ns.conf)        c_tag="SAVED  " ;;
+                unified.conf*)  c_tag="UNIFIED" ;;
+                ns.conf.*)      c_tag="ARCHIVE" ;;
+                *)              c_tag="BACKUP " ;;
+            esac
+            tags+=("$c_tag")
 
-        [ "$i" -eq "$((pick1 - 1))" ] && continue
+            # Short relative path for cleaner display
+            local rel="${f#$root/}"
+            rels+=("$rel")
+        done < <(
+            find "$root" -type f \( \
+                -path "*/nsconfig/ns.conf" \
+                -o -path "*/nsconfig/ns.conf.*" \
+                -o -path "*/nsconfig/*unified*.conf*" \
+                -o -iname "*ns_running_config.conf*" \
+                -o -iname "*runningconfig*.txt" \
+            \) 2>/dev/null | sort -V
+        )
 
-        rem+=("${configs[$i]}")
+        local total=${#configs[@]}
+        if [ "$total" -lt 2 ]; then
+            echo " -> Found fewer than 2 config files in $root ($total found). Cannot compare."
+            return 1
+        fi
 
-    done
+        echo -e "\n\e[1m=========================================================================================\e[0m"
+        echo -e "\e[1m [NSDIFF: INTERACTIVE CONFIG COMPARER ($total configs found)] \e[0m"
+        echo -e "\e[1m=========================================================================================\e[0m"
+        printf "  \e[90m%-4s %-9s %-22s %-34s %-7s %s\e[0m\n" "#" "TYPE" "NS VERSION" "TIMESTAMP" "SIZE" "FILE"
+        echo "  ---------------------------------------------------------------------------------------"
 
+        local i
+        for i in "${!configs[@]}"; do
+            printf "  [%2d] %-9s %-22s %-34s %-7s %s\n" \
+                "$((i + 1))" "${tags[$i]}" "${vers[$i]}" "${times[$i]}" "${sizes[$i]}" "${rels[$i]}"
+        done
 
+        local pick1=""
+        echo ""
+        read -r -p "Step 1/2 - Select BASE config (FROM / '-') [1-$total, or 'q' to quit]: " pick1 </dev/tty
+        [[ "$pick1" == "q" || "$pick1" == "Q" || -z "$pick1" ]] && return 0
+        if ! [[ "$pick1" =~ ^[0-9]+$ ]] || [ "$pick1" -lt 1 ] || [ "$pick1" -gt "$total" ]; then
+            echo " -> Invalid selection."
+            return 1
+        fi
+        local idx1=$((pick1 - 1))
+        f1="${configs[$idx1]}"
 
-    echo -e "\n\e[1m=== [STEP 2: SELECT TARGET (TO) TO COMPARE AGAINST: ${file1#$_NS_ROOT/}] ===\e[0m"
+        echo -e "\n\e[1mSelected BASE ('-'):\e[0m ${rels[$idx1]}  [${vers[$idx1]} | ${times[$idx1]}]"
+        echo -e "\e[90mRemaining configs:\e[0m"
+        for i in "${!configs[@]}"; do
+            [ "$i" -eq "$idx1" ] && continue
+            printf "  [%2d] %-9s %-22s %-34s %-7s %s\n" \
+                "$((i + 1))" "${tags[$i]}" "${vers[$i]}" "${times[$i]}" "${sizes[$i]}" "${rels[$i]}"
+        done
 
-    for i in "${!rem[@]}"; do
-
-        local rel="${rem[$i]#$_NS_ROOT/}"
-
-        local sz=$(ls -lh "${rem[$i]}" 2>/dev/null | awk '{print $5}')
-
-        printf "  [%d] %-45s (%s)\n" "$((i + 1))" "$rel" "$sz"
-
-    done
-
-
-
-    local pick2=""
-
-    read -r -p "Select TARGET config number (or 'q' to quit): " pick2 </dev/tty
-
-    if ! [[ "$pick2" =~ ^[0-9]+$ ]] || [ "$pick2" -lt 1 ] || [ "$pick2" -gt "${#rem[@]}" ]; then
-
-        echo "Cancelled."
-
-        return 0
-
+        local pick2=""
+        echo ""
+        read -r -p "Step 2/2 - Select TARGET config (TO / '+') [or 'q' to quit]: " pick2 </dev/tty
+        [[ "$pick2" == "q" || "$pick2" == "Q" || -z "$pick2" ]] && return 0
+        if ! [[ "$pick2" =~ ^[0-9]+$ ]] || [ "$pick2" -lt 1 ] || [ "$pick2" -gt "$total" ] || [ "$pick2" -eq "$pick1" ]; then
+            echo " -> Invalid selection (must be a different config)."
+            return 1
+        fi
+        local idx2=$((pick2 - 1))
+        f2="${configs[$idx2]}"
     fi
 
-    local file2="${rem[$((pick2 - 1))]}"
+    # Extract header metadata for the chosen pair (works for both interactive & direct mode)
+    local v1 v2 t1 t2
+    v1=$(head -n 5 "$f1" 2>/dev/null | grep -iE '^#.*(NS|BLX|NetScaler).*Build' | head -n 1 | tr -d '#\r' | xargs)
+    v2=$(head -n 5 "$f2" 2>/dev/null | grep -iE '^#.*(NS|BLX|NetScaler).*Build' | head -n 1 | tr -d '#\r' | xargs)
+    t1=$(head -n 5 "$f1" 2>/dev/null | grep -i "Last modified" | head -n 1 | sed -E 's/^#[[:space:]]*Last modified[^,]*,[[:space:]]*//' | tr -d '\r' | xargs)
+    t2=$(head -n 5 "$f2" 2>/dev/null | grep -i "Last modified" | head -n 1 | sed -E 's/^#[[:space:]]*Last modified[^,]*,[[:space:]]*//' | tr -d '\r' | xargs)
+    [ -z "$t1" ] && t1="$(stat -f '%Sm' -t '%Y-%m-%d %H:%M' "$f1" 2>/dev/null || stat -c '%y' "$f1" 2>/dev/null | cut -c1-16) (mtime)"
+    [ -z "$t2" ] && t2="$(stat -f '%Sm' -t '%Y-%m-%d %H:%M' "$f2" 2>/dev/null || stat -c '%y' "$f2" 2>/dev/null | cut -c1-16) (mtime)"
 
+    local add_c rem_c
+    add_c=$(diff -u "$f1" "$f2" 2>/dev/null | grep -cE '^\+[^+]')
+    rem_c=$(diff -u "$f1" "$f2" 2>/dev/null | grep -cE '^-[^-]')
 
+    {
+        echo -e "\n\e[1m=========================================================================================\e[0m"
+        echo -e "\e[31m  [-] BASE   :\e[0m $f1"
+        echo -e "               Version: ${v1:-N/A}  |  Time: $t1"
+        echo -e "\e[32m  [+] TARGET :\e[0m $f2"
+        echo -e "               Version: ${v2:-N/A}  |  Time: $t2"
+        echo -e "\e[33m  [SUMMARY]  :\e[0m +${add_c} added / -${rem_c} removed"
+        echo -e "\e[1m=========================================================================================\e[0m\n"
 
-    echo -e "\n\e[1m=== [CONFIG DIFF] ===\e[0m"
-
-    echo -e "\e[31m  [-] BASE   : ${file1#$_NS_ROOT/}\e[0m"
-
-    echo -e "\e[32m  [+] TARGET : ${file2#$_NS_ROOT/}\e[0m\n"
-
-
-
-    diff -u "$file1" "$file2" | awk '
-
-        /^---/ || /^\+\+\+/ { next }
-
-        /^-/  { printf "\033[31m%s\033[0m\n", $0; next }
-
-        /^\+/ { printf "\033[32m%s\033[0m\n", $0; next }
-
-    ' | _nspage
-
+        if [ "$add_c" -eq 0 ] && [ "$rem_c" -eq 0 ]; then
+            echo " -> Both configs are identical."
+        else
+            diff -u "$f1" "$f2" | awk '
+                /^---/ || /^\+\+\+/ { printf "\033[1;36m%s\033[0m\n", $0; next }
+                /^@@/               { printf "\033[35m%s\033[0m\n", $0; next }
+                /^-/                { printf "\033[31m%s\033[0m\n", $0; next }
+                /^\+/               { printf "\033[32m%s\033[0m\n", $0; next }
+                { print }
+            '
+        fi
+    } | { if declare -F _nspage >/dev/null 2>&1; then _nspage; else cat; fi; }
 }
 
 
