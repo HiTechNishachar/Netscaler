@@ -10,53 +10,53 @@ timeout /t 10 /nobreak >nul
 
 :: --- PHASE 1: BACKGROUND / MINIMIZED APPS FIRST (Staggered) ---
 
-:: Outlook
+:: Outlook (Detached via Explorer -- honors shortcut Run: Minimized setting)
 tasklist | findstr /i "olk.exe OUTLOOK.EXE" >nul
 if %errorlevel% equ 0 (
     echo %date% %time% - Outlook is already running. Skipping... >> "%LOGFILE%"
 ) else (
     echo %date% %time% - Launching Outlook... >> "%LOGFILE%"
-    start "" /min "C:\Shortcuts\Outlook - Shortcut.lnk"
+    explorer.exe "C:\Shortcuts\Outlook - Shortcut.lnk"
     timeout /t 10 /nobreak >nul
 )
 
-:: Teams
+:: Teams (Detached via Explorer -- honors shortcut Run: Minimized setting)
 tasklist | findstr /i "ms-teams.exe Teams.exe" >nul
 if %errorlevel% equ 0 (
     echo %date% %time% - Teams is already running. Skipping... >> "%LOGFILE%"
 ) else (
     echo %date% %time% - Launching Teams... >> "%LOGFILE%"
-    start "" /min "C:\Shortcuts\Microsoft Teams - Shortcut.lnk"
+    explorer.exe "C:\Shortcuts\Microsoft Teams - Shortcut.lnk"
     timeout /t 10 /nobreak >nul
 )
 
-:: MobaXterm (Native tray launch -- no window pop-up)
+:: MobaXterm (Native tray launch -- keeps start so -hideterm flag works; I/O muted)
 tasklist | findstr /i "MobaXterm" >nul
 if %errorlevel% equ 0 (
     echo %date% %time% - MobaXterm is already running. Skipping... >> "%LOGFILE%"
 ) else (
     echo %date% %time% - Launching MobaXterm to tray... >> "%LOGFILE%"
-    start "" "C:\Program Files (x86)\Mobatek\MobaXterm\MobaXterm.exe" -hideterm
+    start "" "C:\Program Files (x86)\Mobatek\MobaXterm\MobaXterm.exe" -hideterm >nul 2>&1 <nul
     timeout /t 6 /nobreak >nul
 )
 
-:: Sublime Text
+:: Sublime Text (Detached via Explorer)
 tasklist /fi "imagename eq sublime_text.exe" | find /i "sublime_text.exe" >nul
 if %errorlevel% equ 0 (
     echo %date% %time% - Sublime Text is already running. Skipping... >> "%LOGFILE%"
 ) else (
     echo %date% %time% - Launching Sublime Text... >> "%LOGFILE%"
-    start "" /min "C:\Program Files\Sublime Text\sublime_text.exe"
+    explorer.exe "C:\Program Files\Sublime Text\sublime_text.exe"
     timeout /t 4 /nobreak >nul
 )
 
-:: AuthVR5 (Fixed nested quotes from original script)
+:: AuthVR5 (Detached via Explorer -- prevents Electron updater logs in CMD)
 tasklist /fi "imagename eq AuthVR5.exe" | find /i "AuthVR5.exe" >nul
 if %errorlevel% equ 0 (
     echo %date% %time% - AuthVR5 is already running. Skipping... >> "%LOGFILE%"
 ) else (
     echo %date% %time% - Launching AuthVR5... >> "%LOGFILE%"
-    start "" /min "C:\Program Files\AuthVR5\AuthVR5.exe"
+    explorer.exe "C:\Program Files\AuthVR5\AuthVR5.exe"
 )
 
 :: Give heavy WebView2 apps (Outlook/Teams) extra time to finish drawing, then sweep everything down
@@ -67,24 +67,34 @@ timeout /t 2 /nobreak >nul
 
 :: --- PHASE 2: FOREGROUND APPS LAST (Stay on top) ---
 
-:: Chrome (Normal)
+:: Resolve Chrome full path so explorer.exe can launch it cleanly
+set "CHROME_EXE="
+if exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" set "CHROME_EXE=%ProgramFiles%\Google\Chrome\Application\chrome.exe"
+if not defined CHROME_EXE if exist "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" set "CHROME_EXE=%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"
+if not defined CHROME_EXE if exist "%LocalAppData%\Google\Chrome\Application\chrome.exe" set "CHROME_EXE=%LocalAppData%\Google\Chrome\Application\chrome.exe"
+
+:: Chrome (Normal, detached via Explorer)
 tasklist /fi "imagename eq chrome.exe" | find /i "chrome.exe" >nul
 if %errorlevel% equ 0 (
     echo %date% %time% - Chrome is already running. Skipping... >> "%LOGFILE%"
 ) else (
     echo %date% %time% - Launching Chrome... >> "%LOGFILE%"
-    start "" chrome
+    if defined CHROME_EXE (
+        explorer.exe "%CHROME_EXE%"
+    ) else (
+        start "" chrome >nul 2>&1 <nul
+    )
     timeout /t 4 /nobreak >nul
 )
 
-:: Zoom Workplace (Normal)
+:: Zoom Workplace (Normal, detached via Explorer)
 tasklist /fi "imagename eq Zoom.exe" | find /i "Zoom.exe" >nul
 if %errorlevel% equ 0 (
     echo %date% %time% - Zoom is running in background. Bringing to front... >> "%LOGFILE%"
-    start "" "C:\Program Files\ZoomVDI\bin\Zoom.exe"
+    explorer.exe "C:\Program Files\ZoomVDI\bin\Zoom.exe"
 ) else (
     echo %date% %time% - Launching Zoom... >> "%LOGFILE%"
-    start "" "C:\Program Files\ZoomVDI\bin\Zoom.exe"
+    explorer.exe "C:\Program Files\ZoomVDI\bin\Zoom.exe"
 )
 
 echo %date% %time% - ALL LAUNCH COMMANDS COMPLETED >> "%LOGFILE%"
