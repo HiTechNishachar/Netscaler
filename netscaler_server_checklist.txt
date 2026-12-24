@@ -1,0 +1,144 @@
+================================================================================
+NETSCALER TOOLKIT - WORK SERVER CHECKLIST (COPY-PASTE BLOCKS)
+================================================================================
+HOW TO USE:
+  1. Run STEP 0 once to create a fresh output file: ~/ns_check_output.txt
+  2. Go into one bundle of each type (Steps 1 to 5) and paste its block.
+  3. Open ~/ns_check_output.txt, mask any customer IPs/hostnames/serials,
+     and bring it back. (Skip any bundle type you don't have handy.)
+================================================================================
+
+
+--------------------------------------------------------------------------------
+STEP 0: PREPARE OUTPUT FILE (Run anywhere, once)
+--------------------------------------------------------------------------------
+> ~/ns_check_output.txt && echo "Ready: ~/ns_check_output.txt"
+
+
+--------------------------------------------------------------------------------
+STEP 1: CONSOLE (ADM) BUNDLE
+--------------------------------------------------------------------------------
+WHERE : cd into NetScaler_Console_<IP>_<VER>_<DATE>.mps/
+WHAT  : Checks 'show --adm' speed/cwd, CSV column headers, deployment_info.json,
+        and 3 sample lines each from cve_version_check.log & nstelemetry.log.
+
+COPY & PASTE:
+{
+  echo "================ [1. CONSOLE (ADM)] ================"
+  echo "CWD: $(basename "$PWD")"
+  for m in info lic crash cve agents md apps imall; do
+    echo "--- show --adm $m ---"
+    t0=$SECONDS
+    PYTHONWARNINGS="ignore::SyntaxWarning" show --adm "$m" 2>&1 | head -n 8
+    echo "[elapsed: $((SECONDS - t0))s]"
+  done
+  for f in var/mps/mpsdb/ha_info.csv var/mps/mpsdb/mps_agent.csv var/mps/mpsdb/managed_device.csv var/mps/mpsdb/las_license_*.csv; do
+    [ -f "$f" ] && echo "--- HEADER: $f ---" && head -n 1 "$f"
+  done
+  echo "--- deployment_info.json ---"
+  head -n 20 var/mps/log/deployment_info.json 2>/dev/null
+  echo "--- SAMPLE: cve_version_check.log ---"
+  head -n 3 var/mps/log/cve_version_check.log 2>/dev/null
+  grep -iE "error|fail|cve" var/mps/log/cve_version_check.log 2>/dev/null | head -n 3
+  echo "--- SAMPLE: nstelemetry.log ---"
+  head -n 3 var/mps/log/nstelemetry.log 2>/dev/null
+  grep -iE "error|fail|success|upload" var/mps/log/nstelemetry.log 2>/dev/null | head -n 3
+} >> ~/ns_check_output.txt 2>&1 && echo "[OK] Console block saved."
+
+(Note: If 'show --adm info' fails inside .mps/, run it once from the parent
+folder and note: "show --adm needs parent folder".)
+
+
+--------------------------------------------------------------------------------
+STEP 2: CONSOLE AGENT BUNDLE
+--------------------------------------------------------------------------------
+WHERE : cd into NetScaler_ADM_Agent_cloud_<IP>_<DATE>/
+WHAT  : Checks if 'show --adm' works on Agent, plus sample lines from
+        mps_cloudagent.log & sdc.log.
+
+COPY & PASTE:
+{
+  echo "================ [2. CONSOLE AGENT] ================"
+  echo "CWD: $(basename "$PWD")"
+  for m in info crash imall; do
+    echo "--- show --adm $m (on Agent) ---"
+    t0=$SECONDS
+    PYTHONWARNINGS="ignore::SyntaxWarning" show --adm "$m" 2>&1 | head -n 8
+    echo "[elapsed: $((SECONDS - t0))s]"
+  done
+  echo "--- SAMPLE: mps_cloudagent.log ---"
+  head -n 3 var/mps/log/mps_cloudagent.log 2>/dev/null
+  grep -iE "error|fail|disconnect|proxy|ssl|tls|heartbeat" var/mps/log/mps_cloudagent.log 2>/dev/null | head -n 4
+  echo "--- SAMPLE: sdc.log ---"
+  head -n 3 var/sdc/log/sdc.log 2>/dev/null
+  grep -iE "error|fail|disconnect|proxy|ssl|tls" var/sdc/log/sdc.log 2>/dev/null | head -n 4
+} >> ~/ns_check_output.txt 2>&1 && echo "[OK] Agent block saved."
+
+
+--------------------------------------------------------------------------------
+STEP 3: SDX BUNDLE
+--------------------------------------------------------------------------------
+WHERE : cd into the OUTER SDX_<SVM_IP>_<DATE>/ folder
+WHAT  : Checks whether 'show --sdx' runs from outer root or Management_Service,
+        times each subcommand, and grabs xen CSV headers + sdx-inventory.
+
+COPY & PASTE:
+{
+  echo "================ [3. SDX] ================"
+  echo "CWD: $(basename "$PWD")"
+  for m in info md xenhealth xenport; do
+    echo "--- show --sdx $m (from outer SDX root) ---"
+    t0=$SECONDS
+    PYTHONWARNINGS="ignore::SyntaxWarning" show --sdx "$m" 2>&1 | head -n 8
+    echo "[elapsed: $((SECONDS - t0))s]"
+  done
+  echo "--- show --sdx info (from Management_Service subdir) ---"
+  ( cd SDX/Management_Service_* 2>/dev/null && PYTHONWARNINGS="ignore::SyntaxWarning" show --sdx info 2>&1 | head -n 8 )
+  echo "--- HEADER: xen.csv ---"
+  head -n 1 SDX/Management_Service_*/var/mps/mpsdb/xen.csv 2>/dev/null
+  echo "--- HEADER: xen_health_summary.csv ---"
+  head -n 1 SDX/Management_Service_*/var/mps/mpsdb/xen_health_summary.csv 2>/dev/null
+  echo "--- sdx-inventory ---"
+  head -n 15 bug-report-*/etc/sdx-inventory 2>/dev/null
+  echo "--- show_summary.txt ---"
+  head -n 20 SDX/Management_Service_*/var/mps/system_health/show_summary.txt 2>/dev/null
+} >> ~/ns_check_output.txt 2>&1 && echo "[OK] SDX block saved."
+
+
+--------------------------------------------------------------------------------
+STEP 4: ADC BUNDLE (VPX or MPX)
+--------------------------------------------------------------------------------
+WHERE : cd into collector_P_<IP>_<DATE>/
+WHAT  : Checks .laslicinfo format and 3 sample lines from nitro.log.
+
+COPY & PASTE:
+{
+  echo "================ [4. ADC (VPX/MPX)] ================"
+  echo "--- .laslicinfo ---"
+  head -n 20 nsconfig/license/.laslicinfo 2>/dev/null
+  echo "--- SAMPLE: nitro.log ---"
+  head -n 3 var/log/nitro.log 2>/dev/null
+  grep -iE "error|fail" var/log/nitro.log 2>/dev/null | head -n 3
+} >> ~/ns_check_output.txt 2>&1 && echo "[OK] ADC block saved."
+
+
+--------------------------------------------------------------------------------
+STEP 5: BLX BUNDLE
+--------------------------------------------------------------------------------
+WHERE : cd into a BLX collector_P_<IP>_<DATE>/
+WHAT  : Checks Linux RAM/vCPU header in top-b.out and memory/worker lines in blx.conf.
+
+COPY & PASTE:
+{
+  echo "================ [5. BLX] ================"
+  echo "--- top-b.out (top 6 lines) ---"
+  head -n 6 shell/top-b.out 2>/dev/null
+  echo "--- blx.conf (cpu/mem/worker lines) ---"
+  grep -iE "worker|mem|cpu|hugepage" etc/blx/blx.conf 2>/dev/null | head -n 15
+} >> ~/ns_check_output.txt 2>&1 && echo "[OK] BLX block saved."
+
+
+================================================================================
+DONE! Review & sanitize ~/ns_check_output.txt before sharing back:
+  less ~/ns_check_output.txt
+================================================================================
