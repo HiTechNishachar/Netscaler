@@ -782,7 +782,7 @@ sysinfo() {
 
         -h|--help)
 
-            echo "Usage: sysinfo -> Print Hardware Platform (VPX/MPX/SDX/BLX/ADM), Version, Serial, Host ID, HA State, Uptime, CPU & RAM."
+            echo "Usage: sysinfo -> Print Hardware Platform (VPX/MPX/SDX/BLX/ADM), Version, Serial, Host ID, HA State, Timezone, Uptime, CPU & RAM."
 
             return 0
 
@@ -939,6 +939,12 @@ sysinfo() {
     fi
 
     [ -n "$HA_STATE" ] && echo "[HA State] : $HA_STATE"
+
+
+
+    local DATE_OUT=$(find "$_NS_ROOT" -maxdepth 3 -name "date.out" 2>/dev/null | head -n 1)
+
+    [ -n "$DATE_OUT" ] && echo "[Time/TZ]  : $(head -n 1 "$DATE_OUT" 2>/dev/null | tr -d '\r')"
 
 
 
@@ -1752,7 +1758,7 @@ nslic() {
 
 # --------------------------------------------------------------------
 
-# 5. INTERACTIVE 2-STEP CONFIG COMPARER (nsdiff — SAVED & RUNNING FIRST)
+# 5. INTERACTIVE 2-STEP CONFIG COMPARER (nsdiff -- SAVED & RUNNING FIRST)
 
 # --------------------------------------------------------------------
 
@@ -2936,6 +2942,8 @@ nstriage() {
 
         local CORE_TS=""
 
+        local CORE_TS_SRC=""
+
         if [ -n "$CORES_PHYS" ] || [ -n "$CORES_LIST" ]; then
 
             CORE_FOUND=1
@@ -2950,9 +2958,39 @@ nstriage() {
 
             SC_CRIT+=("Core/Crash dump(s) present: ${CORE_NAMES:-see Section 1}")
 
-            # Extract crash timestamp (e.g. "Dec 22 12:04") for focused forensic sweep
 
-            CORE_TS=$(printf '%s\n%s\n' "$CORES_PHYS" "$CORES_LIST" | grep -oE '(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[[:space:]]+[0-9]{1,2}[[:space:]]+[0-9]{2}:[0-9]{2}' | head -n 1)
+
+            # Anchor crash timestamp STRICTLY to appliance-native time (never unzipped analysis-server mtime):
+
+            # 1) directory_listing.txt (native appliance local time -> matches syslog prefixes)
+
+            if [ -n "$CORES_LIST" ]; then
+
+                CORE_TS=$(echo "$CORES_LIST" | grep -oE '(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[[:space:]]+[0-9]{1,2}[[:space:]]+[0-9]{2}:[0-9]{2}' | head -n 1)
+
+                [ -n "$CORE_TS" ] && CORE_TS_SRC="directory_listing.txt (appliance local)"
+
+            fi
+
+            # 2) bigfoot_analysis/failover_analysis* (native appliance local time)
+
+            if [ -z "$CORE_TS" ] && [ -d "$_NS_ROOT/bigfoot_analysis" ]; then
+
+                CORE_TS=$(grep -hiE "Failover due to crash at" "$_NS_ROOT"/bigfoot_analysis/failover_analysis* 2>/dev/null | grep -oE '(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[[:space:]]+[0-9]{1,2}[[:space:]]+[0-9]{2}:[0-9]{2}' | head -n 1)
+
+                [ -n "$CORE_TS" ] && CORE_TS_SRC="bigfoot failover_analysis (appliance local)"
+
+            fi
+
+            # 3) Last resort: .gz core file mtime only (explicitly skips unzipped files)
+
+            if [ -z "$CORE_TS" ] && [ -n "$CORES_PHYS" ]; then
+
+                CORE_TS=$(echo "$CORES_PHYS" | grep -E '\.gz$' | grep -oE '(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[[:space:]]+[0-9]{1,2}[[:space:]]+[0-9]{2}:[0-9]{2}' | head -n 1)
+
+                [ -n "$CORE_TS" ] && CORE_TS_SRC=".gz mtime (server TZ)"
+
+            fi
 
         else
 
@@ -2974,7 +3012,7 @@ nstriage() {
 
 
 
-        # Crash-Anchored Forensic Sweep (if a core timestamp was found)
+        # Crash-Anchored Forensic Sweep (anchored to appliance local crash hour)
 
         if [ "$CORE_FOUND" -eq 1 ] && [ -n "$CORE_TS" ]; then
 
@@ -2982,7 +3020,7 @@ nstriage() {
 
             local c_hr=$(echo "$CORE_TS" | awk '{print $3}' | cut -d: -f1)
 
-            echo -e "\n\e[1;33m [!] CRASH-ANCHORED SWEEP (Around $CORE_TS -- hour ${c_hr}:xx):\e[0m"
+            echo -e "\n\e[1;33m [!] CRASH-ANCHORED SWEEP (Around $CORE_TS -- hour ${c_hr}:xx | Source: $CORE_TS_SRC):\e[0m"
 
             local SWEEP_HITS=""
 
@@ -3224,7 +3262,7 @@ nstriage() {
 
             echo " -> Config Drift: $DRIFT_OUT"
 
-            [ "$drift_rc" -eq 2 ] && SC_WARN+=("$DRIFT_OUT")
+            [ "$drift_rc" -eq 2 ] && SC_WARN+=("${DRIFT_OUT#\[WARNING\] }")
 
             if [ -n "$_NS_SHOWCMDS" ]; then
 
@@ -3368,7 +3406,7 @@ nstriage() {
 
             if [ ${#LOG_NS[@]} -gt 0 ]; then
 
-                AAA_FAIL=$(zgrep -HinE "LOGIN_FAILED|SAML.*FAIL|LDAP.*FAIL|EPA_FAIL|STA.*(FAIL|ERROR|TIMEOUT|INVALID)|local0\.(err|crit|alert|warning).*AAA" "${LOG_NS[@]}" 2>/dev/null | tail -n 10)
+                AAA_FAIL=$(zgrep -HinE "LOGIN_FAILED|SAML.*FAIL|LDAP.*FAIL|EPA_FAIL|([^a-zA-Z]|^)STA[[:space:]_-].*(FAIL|ERROR|TIMEOUT|INVALID)|local0\.(err|crit|alert|warning).*AAA" "${LOG_NS[@]}" 2>/dev/null | grep -v "CMD_EXECUTED" | tail -n 10)
 
             fi
 
@@ -4032,7 +4070,7 @@ nsusage() {
 
     echo "  nsshow [-gz]      : Run Phase 2 auto-detected 'show' suite (ADC/ADM/SDX) with spinner & 's' to skip."
 
-    echo "  sysinfo           : Hardware Platform (VPX/MPX/SDX/BLX/ADM), Firmware, Serial, Host ID, HA State, CPU/RAM."
+    echo "  sysinfo           : Hardware Platform (VPX/MPX/SDX/BLX/ADM), Firmware, Serial, Host ID, HA State, Time/TZ, CPU/RAM."
 
     echo "  allnewnslog [sec] : Loop through all rotated var/nslog/newnslog* folders with timestamps (default 300s)."
 
