@@ -183,9 +183,10 @@ sysinfo() {
         if [ -r "$_NS_ROOT/var/mps/log/deployment_info.json" ]; then
             local dmode=""
             if _have jq; then
-                dmode=$(jq -r 'to_entries | map("\(.key)=\(.value)") | join(", ")' "$_NS_ROOT/var/mps/log/deployment_info.json" 2>/dev/null | cut -c1-100)
+                dmode=$(jq -r 'to_entries | map(select(.key | test("time|date|version|build"; "i") | not)) | map("\(.key)=\(.value)") | join(", ")' "$_NS_ROOT/var/mps/log/deployment_info.json" 2>/dev/null | cut -c1-240)
+                [ -z "$dmode" ] && dmode=$(jq -r 'to_entries | map("\(.key)=\(.value)") | join(", ")' "$_NS_ROOT/var/mps/log/deployment_info.json" 2>/dev/null | cut -c1-240)
             else
-                dmode=$(tr '\n' ' ' < "$_NS_ROOT/var/mps/log/deployment_info.json" 2>/dev/null | tr -s '[:space:]' ' ' | cut -c1-100)
+                dmode=$(tr '\n' ' ' < "$_NS_ROOT/var/mps/log/deployment_info.json" 2>/dev/null | tr -s '[:space:]' ' ' | cut -c1-240)
             fi
             [ -n "$dmode" ] && echo "[Deployment] : $dmode"
         fi
@@ -889,10 +890,16 @@ nslic() {
         echo " -> Clean (No legacy .lic files found)."
     fi
 
-    echo -e "\n\e[1;36m[4. Log Warnings (Expiration / Grace / LAS Errors)]:\e[0m"
+    echo -e "\n\e[1;36m[4. Log Warnings (Expiration / Grace / LAS Errors -- newest logs)]:\e[0m"
     if [ -d "$_NS_ROOT/var/log" ]; then
-        local LIC_WARN
-        LIC_WARN=$(find "$_NS_ROOT/var/log" -maxdepth 1 \( -name "messages*" -o -name "ns.log*" -o -name "license.log*" -o -name "ctxslsboc.log*" \) -exec zgrep -HinE "grace period|license.*expired|maximum.*limit|(^|[^a-zA-Z0-9_])las([^a-zA-Z0-9_]|$).*(fail|error|expired|denied)|las_activation|activation.*fail" {} + 2>/dev/null | grep -ivE "LOGIN_FAILED|CMD_EXECUTED|objectClass=" | tail -n 12)
+        _ns_spin_start "nslic: scanning newest messages/ns.log/license logs"
+        local lic_files=() lcf
+        while IFS= read -r lcf; do [ -n "$lcf" ] && lic_files+=("$lcf"); done < <(_ns_collect_logs "$_NS_ROOT/var/log" 3 "messages" "ns.log" "license.log" "ctxslsboc.log")
+        local LIC_WARN=""
+        if [ ${#lic_files[@]} -gt 0 ]; then
+            LIC_WARN=$(LC_ALL=C zgrep -HinE "grace period|license.*expired|maximum.*limit|(^|[^a-zA-Z0-9_])las([^a-zA-Z0-9_]|$).*(fail|error|expired|denied)|las_activation|activation.*fail" "${lic_files[@]}" 2>/dev/null | LC_ALL=C grep -ivE "LOGIN_FAILED|CMD_EXECUTED|objectClass=" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | tail -n 12)
+        fi
+        _ns_spin_stop
         [ -n "$LIC_WARN" ] && echo "$LIC_WARN" | sed 's/^/  /' || echo " -> No expiration/grace/LAS failure warnings found in logs."
     else
         echo " -> No var/log directory found."
@@ -1460,19 +1467,25 @@ nssec() {
 
     echo -e "\n\e[1m=== [MANAGEMENT LOGINS (SSH/GUI)] ===\e[0m"
     if [ -d "$sroot/var/log" ]; then
+        _ns_spin_start "nssec: scanning auth.log* for failed SSH/GUI logins"
         echo -e "\n[FAILED Attempts (Count | User/IP)]:"
         local FAIL_AUTH
         FAIL_AUTH=$(find "$sroot/var/log" -maxdepth 1 -name "auth.log*" -exec zgrep -ihE "Failed password|authentication error" {} + 2>/dev/null | grep -oE "for [a-zA-Z0-9_-]+ from [0-9\.]+" | sort | uniq -c | sort -nr | head -n 10)
+        _ns_spin_stop
         [ -n "$FAIL_AUTH" ] && echo "$FAIL_AUTH" || echo " -> No failures found."
 
+        _ns_spin_start "nssec: scanning auth.log* for successful SSH/GUI logins"
         echo -e "\n[SUCCESSFUL Logins (Count | User/IP)]:"
         local SUCC_AUTH
         SUCC_AUTH=$(find "$sroot/var/log" -maxdepth 1 -name "auth.log*" -exec zgrep -ihE "Accepted password|session opened|Accepted publickey" {} + 2>/dev/null | grep -oE "for [a-zA-Z0-9_-]+ from [0-9\.]+" | sort | uniq -c | sort -nr | head -n 10)
+        _ns_spin_stop
         [ -n "$SUCC_AUTH" ] && echo "$SUCC_AUTH" || echo " -> No successful logins found."
 
+        _ns_spin_start "nssec: scanning ns.log* for Gateway AAA LOGIN_FAILED"
         echo -e "\n\e[1m=== [GATEWAY / AAA VPN LOGINS (Top 10 Failed)] ===\e[0m"
         local VPN_FAIL
         VPN_FAIL=$(find "$sroot/var/log" -maxdepth 1 -name "ns.log*" -exec zgrep -ih "LOGIN_FAILED" {} + 2>/dev/null | grep -oE "User [^ ]+ - Client_ip [0-9\.]+" | sort | uniq -c | sort -nr | head -n 10)
+        _ns_spin_stop
         [ -n "$VPN_FAIL" ] && echo "$VPN_FAIL" || echo " -> No Gateway login failures found."
     else
         echo " -> No var/log directory found."
@@ -1609,7 +1622,7 @@ nsboot() {
     local sroot="${_NS_SVM_ROOT:-$_NS_ROOT}"
     echo -e "\n\e[1m[Hunting Reboots, Panics & Boot Logs...]\e[0m"
     {
-        find "$sroot/var" -maxdepth 2 \( -path "*/var/log/messages*" -o -path "*/var/nslog/dmesg*" -o -path "*/var/log/savecore.log*" \) -exec zgrep -HinE "booting|FreeBSD|panic|reboot|savecore|core dumped" {} + 2>/dev/null
+        find "$sroot/var" -maxdepth 2 \( -path "*/var/log/messages*" -o -path "*/var/nslog/dmesg*" -o -path "*/var/log/savecore.log*" \) -exec zgrep -HinE "booting|FreeBSD|panic|reboot|savecore|core dumped" {} + 2>/dev/null | grep -viE "debugger_on_panic|panic_on_nmi|initmas:.*(/sbin/reboot|reboot)"
         if [ -f "$sroot/var/log/blx-boot.log" ]; then
             echo "--- [BLX Boot Log (var/log/blx-boot.log)] ---"
             cat "$sroot/var/log/blx-boot.log" 2>/dev/null
