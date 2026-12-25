@@ -371,9 +371,7 @@ nstriage() {
     local sroot="${_NS_SVM_ROOT:-$_NS_ROOT}"
 
     _step() {
-        if [ -t 1 ] && [ -c /dev/tty ]; then
-            { printf "\r\033[K\033[36m[nstriage %s]\033[0m %s (%ds)..." "$1" "$2" "$((SECONDS - t_start))" >/dev/tty; } 2>/dev/null || true
-        fi
+        _ns_spin_start "[nstriage $1] $2"
     }
 
     # Newest-first active + .0/.1 rotated log lists (strictly read-only, handles .0 + .0.gz)
@@ -538,13 +536,17 @@ nstriage() {
 
         local BOOT_EV=""
         if [ ${#LOG_MSG[@]} -gt 0 ]; then
-            BOOT_EV=$(zgrep -HinE "booting|FreeBSD|panic|core dumped|exited on signal" "${LOG_MSG[@]}" "$sroot/var/nslog/dmesg.boot" 2>/dev/null | tail -n 6)
+            BOOT_EV=$(zgrep -HinE "booting|FreeBSD|panic|core dumped|exited on signal" "${LOG_MSG[@]}" "$sroot/var/nslog/dmesg.boot" 2>/dev/null | grep -viE "debugger_on_panic|panic_on_nmi|initmas:" | tail -n 6)
         fi
         [ -n "$BOOT_EV" ] && echo "$BOOT_EV" || echo " -> No recent boot/panic events found."
 
         # Hidden OS / Disk / RAID / BLX Boot Alerts
         local OS_SILENT=""
-        OS_SILENT=$(find "$sroot/var/log" -maxdepth 1 -type f \( -name "savecore.log*" -o -name "disk_resize.log*" -o -name "fsck.log*" -o -name "check_raid.log*" -o -name "pe_distrib_err.log*" -o -name "blx-boot.log*" \) -exec zgrep -HinE "error|fail|degraded|corrupt|panic|crash|abort" {} + 2>/dev/null | tail -n 8)
+        local os_files=() osf
+        while IFS= read -r osf; do [ -n "$osf" ] && os_files+=("$osf"); done < <(_ns_collect_logs "$sroot/var/log" 2 "savecore.log" "disk_resize.log" "fsck.log" "check_raid.log" "pe_distrib_err.log" "blx-boot.log")
+        if [ ${#os_files[@]} -gt 0 ]; then
+            OS_SILENT=$(LC_ALL=C zgrep -HinE "error|fail|degraded|corrupt|panic|crash|abort" "${os_files[@]}" 2>/dev/null | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 8)
+        fi
         if [ -n "$OS_SILENT" ]; then
             echo -e "\e[33m[OS / Boot / RAID / Savecore Alerts]:\e[0m"
             echo "$OS_SILENT" | sed 's/^/  /'
@@ -923,24 +925,28 @@ nstriage() {
             echo -e "\n\e[1m[!] 3. MPS / SDX DISK BLOAT & TELEMETRY STATUS\e[0m"
             echo "-----------------------------------------------------------------------"
             if [ -s "$sroot/shell/disk_usage.txt" ]; then
-                echo "[Top 8 Space Hogs (shell/disk_usage.txt)]:"
-                head -n 8 "$sroot/shell/disk_usage.txt" | sed 's/^/  /'
+                if grep -qiE "Total DB Size| size:[[:space:]]*[0-9]+" "$sroot/shell/disk_usage.txt" 2>/dev/null; then
+                    echo "[Top 8 Largest PostgreSQL Tables (shell/disk_usage.txt)]:"
+                else
+                    echo "[Top 8 Space Hogs (shell/disk_usage.txt)]:"
+                fi
+                _ns_top_disk_usage "$sroot/shell/disk_usage.txt" 8 "  "
             fi
             echo "[Telemetry Verdict]: ${SC_TELEM%%|*} -- ${SC_TELEM#*|}"
-            case "${SC_TELEM%%|*}" in
-                PROXY-TLS\ BLOCKED|FAILING|TOKEN\ MISSING)
-                    SC_WARN+=("Telemetry: ${SC_TELEM%%|*} (${SC_TELEM#*|})")
-                    ;;
-            esac
 
             _step "6/9" "Scanning MPS / Agent / DB / LAS / CVE subsystem errors"
             echo -e "\n\e[1m[!] 4. SUBSYSTEM CRITICAL ERRORS ($_NS_TYPE)\e[0m"
             echo "-----------------------------------------------------------------------"
 
-            # Database & Corruption (Console / SDX)
+            # Database & Corruption (Console / SDX -- newest logs, exclude healthy table lines, downgrade postmaster.pid)
             if [ "$_NS_TYPE" = "ADM" ] || [ "$_NS_TYPE" = "SDX" ]; then
-                local db_err
-                db_err=$(find "$logdir" -maxdepth 1 \( -name "DbCorruptionCheck.log*" -o -name "postgresql-*.log*" -o -name "pgxl_node_client*.log*" -o -name "pg_ctl.log*" \) -exec zgrep -HinE "FATAL|PANIC|corrupt|connection slots|No space left|too many clients" {} + 2>/dev/null | tail -n 8)
+                local db_files=() dbf
+                while IFS= read -r dbf; do [ -n "$dbf" ] && db_files+=("$dbf"); done < <(_ns_collect_logs "$logdir" 2 "DbCorruptionCheck.log" "postgresql-*.log*" "pgxl_node_client.py.log" "pg_ctl.log")
+                local db_err="" db_pid_note=""
+                if [ ${#db_files[@]} -gt 0 ]; then
+                    db_pid_note=$(LC_ALL=C zgrep -HinE "postmaster\.pid" "${db_files[@]}" 2>/dev/null | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | tail -n 4)
+                    db_err=$(LC_ALL=C zgrep -HinE "FATAL|PANIC|corrupt|connection slots|No space left|too many clients" "${db_files[@]}" 2>/dev/null | LC_ALL=C grep -viE 'Table is healthy|Verifying table|postmaster\.pid|\[Debug\]' | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 8)
+                fi
                 if [ -n "$db_err" ]; then
                     echo -e "\e[31m[Database / PGXL Critical Errors]:\e[0m"
                     echo "$db_err" | sed 's/^/  /'
@@ -948,12 +954,21 @@ nstriage() {
                 else
                     echo " -> Database (Postgres/PGXL): No FATAL/corruption errors in recent logs."
                 fi
+                if [ -n "$db_pid_note" ]; then
+                    echo -e "\e[33m -> [NOTE] Postgres boot/lock notice (postmaster.pid):\e[0m"
+                    echo "$db_pid_note" | sed 's/^/      /'
+                fi
             fi
 
-            # Cloud Agent / SDC (Agent)
+            # Cloud Agent / SDC (Agent -- newest logs, anchored HTTP codes)
             if [ "$_NS_TYPE" = "ADM_AGENT" ]; then
-                local ag_err
-                ag_err=$(find "$logdir" "$sroot/var/sdc/log" -maxdepth 1 -type f \( -name "mps_cloudagent.log*" -o -name "agent_self_healing.log*" -o -name "register_agent_cloud*.log*" -o -name "sdc.log*" \) -exec zgrep -HinE "\[Error\]|\[ERROR\]|\[FATAL\]|Exception|407|502|503|Message Router URL is empty|disconnect|certificate" {} + 2>/dev/null | tail -n 10)
+                local ag_files=() agf
+                while IFS= read -r agf; do [ -n "$agf" ] && ag_files+=("$agf"); done < <(_ns_collect_logs "$logdir" 2 "mps_cloudagent.log" "agent_self_healing.log" "register_agent_cloud.py.log")
+                while IFS= read -r agf; do [ -n "$agf" ] && ag_files+=("$agf"); done < <(_ns_collect_logs "$sroot/var/sdc/log" 2 "sdc.log")
+                local ag_err=""
+                if [ ${#ag_files[@]} -gt 0 ]; then
+                    ag_err=$(LC_ALL=C zgrep -HinE "\[Error\]|\[ERROR\]|\[FATAL\]|Exception|(^|[^0-9])(407|502|503)([^0-9]|$)|Message Router URL is empty|disconnect|certificate" "${ag_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 10)
+                fi
                 if [ -n "$ag_err" ]; then
                     echo -e "\e[31m[Agent / Cloud Tunnel / SDC Errors]:\e[0m"
                     echo "$ag_err" | sed 's/^/  /'
@@ -963,9 +978,14 @@ nstriage() {
                 fi
             fi
 
-            # Inventory / Service / LAS / Siblings
-            local mps_err
-            mps_err=$(find "$logdir" "$sroot/var/log" -maxdepth 1 -type f \( -name "mps_inventory.log*" -o -name "mps_service.log*" -o -name "mps_event.log*" -o -name "cc_on_prem_las.log*" -o -name "ProdlicSDK*.log*" -o -name "cve_version_check.log*" \) -exec zgrep -HinE "ERROR|FATAL|Traceback|401|403|grace|expired|capacity" {} + 2>/dev/null | tail -n 12)
+            # Inventory / Service / LAS / CVE (newest logs, exclude [Debug] & healthy JSON, anchor 401/403)
+            local mps_files=() mpf
+            while IFS= read -r mpf; do [ -n "$mpf" ] && mps_files+=("$mpf"); done < <(_ns_collect_logs "$logdir" 2 "mps_inventory.log" "mps_service.log" "mps_event.log" "cc_on_prem_las.log" "cve_version_check.log")
+            while IFS= read -r mpf; do [ -n "$mpf" ] && mps_files+=("$mpf"); done < <(_ns_collect_logs "$sroot/var/log" 2 "ProdlicSDK*.log*")
+            local mps_err=""
+            if [ ${#mps_files[@]} -gt 0 ]; then
+                mps_err=$(LC_ALL=C zgrep -HinE "\[Error\]|\[Fatal\]|ERROR|FATAL|Traceback|(^|[^0-9])(401|403)([^0-9]|$)|grace|expired|capacity" "${mps_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|"errorcode":[[:space:]]*0|event_failureobj|client_error_count|isSSLError[[:space:]]*:[[:space:]]*false|no upgrade required' | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 12)
+            fi
             if [ -n "$mps_err" ]; then
                 echo -e "\e[33m[MPS Service / Inventory / LAS / CVE Highlights]:\e[0m"
                 echo "$mps_err" | sed 's/^/  /'
@@ -1057,7 +1077,7 @@ nstriage() {
         echo -e "\e[1m=======================================================================\e[0m"
     } > "$TMP_RPT"
 
-    [ -t 1 ] && [ -c /dev/tty ] && { printf "\r\033[K" >/dev/tty; } 2>/dev/null || true
+    _ns_spin_stop
 
     if [ "$SILENT_END" -eq 0 ]; then
         cat "$TMP_RPT"
@@ -1090,6 +1110,7 @@ nstriage() {
 # 3. SINGLE-NODE DOSSIER WORKER (_nsdeep_run_node -- CALLED BY nsdeep)
 # --------------------------------------------------------------------
 _nsdeep_run_node() {
+    trap "_ns_spin_stop" EXIT INT
     local QUICK_MODE="$1"
     local TIME_SLICE="$2"
     local t0=$SECONDS
@@ -1120,6 +1141,8 @@ _nsdeep_run_node() {
     local s1=$SECONDS
     printf "  [1/%d] Generating 01_nstriage_report.txt (Phase 1 Scorecard)..." "$total_steps"
     nstriage -q --silent-end >/dev/null 2>&1
+    _ns_spin_stop
+    if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [1/%d] Generating 01_nstriage_report.txt (Phase 1 Scorecard)..." "$total_steps" >/dev/tty; } 2>/dev/null || true; fi
     printf " DONE (%ds)\n" "$((SECONDS - s1))"
 
     # --- STEP 2: 02_show_triage.txt ---
@@ -1154,18 +1177,24 @@ _nsdeep_run_node() {
         echo "Generated At : $(date '+%Y-%m-%d %H:%M:%S %Z')"
     } > "$inv_meta"
 
+    local inv_idx=0
+    local inv_total=12
+    [ "$BTYPE" = "ADC" ] || [ "$BTYPE" = "BLX" ] && inv_total=13
     _inv_add() {
         local title="$1"
         shift
+        inv_idx=$((inv_idx + 1))
+        _ns_spin_start "[3/$total_steps] Inventory ($inv_idx/$inv_total): $title"
         local cur_line=$(( $(wc -l < "$inv_body" | tr -d ' ') + 1 ))
         printf '%d|%s\n' "$cur_line" "$title" >> "$inv_toc"
         {
             echo "================================================================================"
             echo ">>> SECTION: $title"
             echo "================================================================================"
-            _NS_REC_ACTIVE=1 "$@" 2>&1 | _ns_strip_ansi
+            _NS_REC_ACTIVE=1 _NS_SPIN_LOCK=1 "$@" 2>&1 | _ns_strip_ansi
             echo ""
         } >> "$inv_body"
+        _ns_spin_stop
     }
 
     if [ "$BTYPE" = "ADC" ] || [ "$BTYPE" = "BLX" ]; then
@@ -1208,6 +1237,8 @@ _nsdeep_run_node() {
 
     _ns_write_with_toc "$OUTDIR/03_system_inventory.txt" "03 SYSTEM INVENTORY ($BNAME | $BTYPE)" "$inv_meta" "$inv_body" "$inv_toc"
     rm -f "$inv_meta" "$inv_body" "$inv_toc"
+    _ns_spin_stop
+    if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [3/%d] Generating 03_system_inventory.txt (TOC + Overview Suite)..." "$total_steps" >/dev/tty; } 2>/dev/null || true; fi
     printf " DONE (%ds)\n" "$((SECONDS - s3))"
 
     # --- STEP 4: 04_recent_logs.txt (TOC + Newest-First Smart-Dedup + optional -t slice) ---
@@ -1227,6 +1258,10 @@ _nsdeep_run_node() {
     } > "$log_meta"
 
     # Helper: select newest max_rot files per base (or dated glob), then scan oldest->newest chronologically with LC_ALL=C
+    local sec_idx=0 sec_total=8
+    if [ "$BTYPE" = "ADC" ] || [ "$BTYPE" = "BLX" ]; then sec_total=7
+    elif [ "$BTYPE" = "ADM_AGENT" ]; then sec_total=10
+    fi
     _log_dedup_section() {
         local title="$1"
         local ldir="$2"
@@ -1234,6 +1269,7 @@ _nsdeep_run_node() {
         local exclude_pat="$4"
         shift 4
         local bases=("$@")
+        sec_idx=$((sec_idx + 1))
 
         local cur_line=$(( $(wc -l < "$log_body" | tr -d ' ') + 1 ))
         printf '%d|%s\n' "$cur_line" "$title" >> "$log_toc"
@@ -1258,6 +1294,7 @@ _nsdeep_run_node() {
             done
         done
 
+        _ns_spin_start "[4/$total_steps] Logs ($sec_idx/$sec_total): zgrep+dedup ${#files[@]} file(s) -> ${title:0:36}"
         {
             echo "================================================================================"
             echo ">>> LOG SECTION: $title"
@@ -1272,6 +1309,7 @@ _nsdeep_run_node() {
             fi
             echo ""
         } >> "$log_body"
+        _ns_spin_stop
     }
 
     if [ "$BTYPE" = "ADC" ] || [ "$BTYPE" = "BLX" ]; then
@@ -1281,23 +1319,24 @@ _nsdeep_run_node() {
         _log_dedup_section "SSLVPN / STA / ICA (ns.log* & nsvpn.log*)" "$vld" "sslvpn|STA ticket|ICA|VPN_|LOGIN_FAILED" "CMD_EXECUTED" "ns.log" "nsvpn.log"
         _log_dedup_section "MONITOR & SERVICE FLAPS (notice.log*)" "$vld" "(DOWN|UP).*(monitor|service|server)|(monitor|service|server).*(DOWN|UP)" "" "notice.log"
         _log_dedup_section "HTTP 5xx ERRORS (httperror*.log*)" "$vld" " 5[0-9]{2} " "" "httperror.log" "httperror-vpn.log"
-        _log_dedup_section "NITRO API ERRORS (nitro.log*)" "$vld" '"severity":[[:space:]]*"ERROR"|"errorcode":|fail|error' "" "nitro.log"
+        _log_dedup_section "NITRO API ERRORS (nitro.log*)" "$vld" '"severity":[[:space:]]*"ERROR"|"errorcode":|fail|error' 'Status "Success"|"errorcode":[[:space:]]*0' "nitro.log"
         _log_dedup_section "SYSTEM / KERNEL / HA / ARP (messages*)" "$vld" "panic|core dumped|exited on signal|Version Mismatch|PARTIAL_FAIL|failover|duplicate IP|moved from|grace period|license.*expired" "" "messages"
     else
         local mld="$sroot/var/mps/log"
         local vld="$sroot/var/log"
+        local mps_noise='\[Debug\]|NITRORESP.*"errorcode":[[:space:]]*0|"severity":[[:space:]]*"NONE"|event_failureobj|client_error_count|isSSLError[[:space:]]*:[[:space:]]*false|error_code:[[:space:]]*0|failed condition check|servererrorpage\.aspx'
         if [ "$BTYPE" = "ADM_AGENT" ]; then
-            _log_dedup_section "CLOUD AGENT ERRORS (mps_cloudagent.log*)" "$mld" "\[Error\]|\[FATAL\]|errorcode:|AgentMsgRouterClient|disconnect|proxy|ssl|tls|407|502|503" "" "mps_cloudagent.log"
-            _log_dedup_section "AGENT SELF-HEALING, TIME-SYNC & REGISTRATION" "$mld" "error|fail|exception|crash|restart|timeout|skew|drift" "" "agent_self_healing.log" "register_agent_cloud.py.log" "agent_upgrade.log" "agent_diag*.log*" "agent_time_sync*.log*"
+            _log_dedup_section "CLOUD AGENT ERRORS (mps_cloudagent.log*)" "$mld" "\[Error\]|\[FATAL\]|errorcode:|AgentMsgRouterClient|disconnect|proxy|ssl|tls|(^|[^0-9])(407|502|503)([^0-9]|$)" "$mps_noise" "mps_cloudagent.log"
+            _log_dedup_section "AGENT SELF-HEALING, TIME-SYNC & REGISTRATION" "$mld" "error|fail|exception|crash|restart|timeout|skew|drift" "$mps_noise" "agent_self_healing.log" "register_agent_cloud.py.log" "agent_upgrade.log" "agent_diag*.log*" "agent_time_sync*.log*"
         fi
-        _log_dedup_section "SDC ERRORS (var/sdc/log/sdc.log*)" "$sroot/var/sdc/log" "\[ERROR\]|\[CRITICAL\]|Exception|Traceback|fail" "" "sdc.log"
-        _log_dedup_section "TELEMETRY & FORWARDERS (nstelemetry.log*, tlmy_*)" "$mld" "ERROR|FATAL|Traceback|fail|407|401|403|502|503|proxy|ssl|tls|timeout" "" "nstelemetry.log" "tlmy_forwarder.py.log" "tlmy_insights_forwarder.py.log" "console_tlmy_download.py.log" "service_tlmy_diagnostics.py.log"
-        _log_dedup_section "INVENTORY, SERVICE & EVENT ERRORS" "$mld" "ERROR|FATAL|Traceback|401|403|timeout|refused" "" "mps_inventory.log" "mps_service.log" "mps_event.log"
-        _log_dedup_section "APPFLOW DECODER & ANALYTICS (mps_af*)" "$mld" "ERROR|FATAL|drop|overflow|queue full|fail" "" "mps_afdecoder.log" "mps_afanalytics.log"
-        _log_dedup_section "DATABASE / PGXL / POSTGRES ERRORS" "$mld" "FATAL|PANIC|ERROR|connection slots|corrupt|No space left|deadlock" "" "postgresql-*.log*" "pgxl_node_client*.log*" "pg_ctl.log" "DbCorruptionCheck.log"
-        _log_dedup_section "LICENSING / LAS / PRODLIC ERRORS" "$mld" "error|fail|grace|expired|denied|entitlement|timeout" "" "cc_on_prem_las.log" "cloud_connect_diagnostics*.log*" "mps_cloudconnect.log" "license*.log*"
-        _log_dedup_section "CVE & ADVISORIES (cve_*.log*)" "$mld" "CVE-|vulnerable|error|fail" "" "cve_version_check.log*" "cve_upgrade.log*"
-        _log_dedup_section "SYSTEM MESSAGES (var/log/messages* & ProdlicSDK)" "$vld" "error|fail|panic|core dumped|capacity|grace" "" "messages" "ProdlicSDK*.log*" "license.log"
+        _log_dedup_section "SDC ERRORS (var/sdc/log/sdc.log*)" "$sroot/var/sdc/log" "\[ERROR\]|\[CRITICAL\]|Exception|Traceback|fail" "$mps_noise" "sdc.log"
+        _log_dedup_section "TELEMETRY & FORWARDERS (nstelemetry.log*, tlmy_*)" "$mld" "ERROR|FATAL|Traceback|fail|(^|[^0-9])(401|403|407|502|503)([^0-9]|$)|proxy|ssl|tls|timeout" "$mps_noise" "nstelemetry.log" "tlmy_forwarder.py.log" "tlmy_insights_forwarder.py.log" "console_tlmy_download.py.log" "service_tlmy_diagnostics.py.log"
+        _log_dedup_section "INVENTORY, SERVICE & EVENT ERRORS" "$mld" "\[Error\]|\[Fatal\]|ERROR|FATAL|Traceback|(^|[^0-9])(401|403)([^0-9]|$)|timeout|refused" "$mps_noise" "mps_inventory.log" "mps_service.log" "mps_event.log"
+        _log_dedup_section "APPFLOW DECODER & ANALYTICS (mps_af*)" "$mld" "\[Error\]|\[Fatal\]|ERROR|FATAL|Exception|overflow|queue full|drop(ped|ping)?" "$mps_noise" "mps_afdecoder.log" "mps_afanalytics.log"
+        _log_dedup_section "DATABASE / PGXL / POSTGRES ERRORS" "$mld" "FATAL|PANIC|ERROR|connection slots|corrupt|No space left|deadlock" "Table is healthy|Verifying table|\[Debug\]" "postgresql-*.log*" "pgxl_node_client*.log*" "pg_ctl.log" "DbCorruptionCheck.log"
+        _log_dedup_section "LICENSING / LAS / PRODLIC ERRORS" "$mld" "error|fail|grace|expired|denied|entitlement|timeout" "$mps_noise" "cc_on_prem_las.log" "cloud_connect_diagnostics*.log*" "mps_cloudconnect.log" "license*.log*"
+        _log_dedup_section "CVE & ADVISORIES (cve_*.log*)" "$mld" "CVE-|vulnerable|error|fail" "no upgrade required|\[Debug\]" "cve_version_check.log*" "cve_upgrade.log*"
+        _log_dedup_section "SYSTEM MESSAGES (var/log/messages* & ProdlicSDK)" "$vld" "error|fail|panic|core dumped|capacity|grace" "debugger_on_panic|panic_on_nmi|initmas:" "messages" "ProdlicSDK*.log*" "license.log"
     fi
 
     # Optional -t "<timestamp>" Cross-Log Incident Slice
@@ -1318,13 +1357,17 @@ _nsdeep_run_node() {
 
     _ns_write_with_toc "$OUTDIR/04_recent_logs.txt" "04 RECENT LOGS & SMART DEDUP ($BNAME | $BTYPE)" "$log_meta" "$log_body" "$log_toc"
     rm -f "$log_meta" "$log_body" "$log_toc"
+    if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [4/%d] Generating 04_recent_logs.txt (Smart Dedup, max %d rot / %d raw)..." "$total_steps" "$max_rot" "$max_raw" >/dev/tty; } 2>/dev/null || true; fi
     printf " DONE (%ds)\n" "$((SECONDS - s4))"
 
     # --- STEP 5: 05_config_diff.txt (ADC / BLX only -- full non-interactive diff) ---
     if [ "$BTYPE" = "ADC" ] || [ "$BTYPE" = "BLX" ]; then
         local s5=$SECONDS
         printf "  [5/%d] Generating 05_config_diff.txt (Full Saved vs Running Diff)..." "$total_steps"
-        _NS_REC_ACTIVE=1 nsdiff -f 2>&1 | _ns_strip_ansi > "$OUTDIR/05_config_diff.txt"
+        _ns_spin_start "[5/$total_steps] Diffing saved ns.conf vs running config (nsdiff -f)"
+        _NS_REC_ACTIVE=1 _NS_SPIN_LOCK=1 nsdiff -f 2>&1 | _ns_strip_ansi > "$OUTDIR/05_config_diff.txt"
+        _ns_spin_stop
+        if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [5/%d] Generating 05_config_diff.txt (Full Saved vs Running Diff)..." "$total_steps" >/dev/tty; } 2>/dev/null || true; fi
         printf " DONE (%ds)\n" "$((SECONDS - s5))"
     fi
 
