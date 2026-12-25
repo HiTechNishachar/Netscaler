@@ -41,6 +41,16 @@ _ns_write_with_toc() {
 }
 
 # --------------------------------------------------------------------
+# Internal helper: kill a background subshell and its entire descendant tree cleanly
+_ns_kill_tree() {
+    local p="$1" c
+    [ -n "$p" ] || return 0
+    for c in $(pgrep -P "$p" 2>/dev/null); do
+        _ns_kill_tree "$c"
+    done
+    kill -9 "$p" 2>/dev/null || true
+}
+
 # 1. SERVER-VERIFIED CONTEXT-AWARE 'show' RUNNER (nsshow)
 # --------------------------------------------------------------------
 nsshow() {
@@ -159,13 +169,20 @@ nsshow() {
     local idx=0
     local spin='|/-\'
     local has_tty=0
-    [ "$NO_PROMPT" -eq 0 ] && [ -t 0 ] && [ -r /dev/tty ] && has_tty=1
+    [ -t 0 ] && [ -r /dev/tty ] && has_tty=1
+    local max_wait="${NS_SHOW_TIMEOUT:-45}"
+    local active_pid=""
+    local aborted=0
+
+    trap 'aborted=1; if [ -n "$active_pid" ]; then _ns_kill_tree "$active_pid"; fi' INT
 
     local cmd
     for cmd in "${CMDS[@]}"; do
+        [ "$aborted" -eq 1 ] && break
         idx=$((idx + 1))
         local start_sec=$SECONDS
         local skipped=0
+        local timed_out=0
         local cmd_rc=0
         local raw_out tmp_out
         raw_out=$(mktemp "/tmp/ns_show_raw.XXXXXX")
@@ -174,44 +191,58 @@ nsshow() {
         local cmd_arr=()
         read -r -a cmd_arr <<< "$cmd"
 
-        if [ "$NO_PROMPT" -eq 1 ]; then
-            ( cd "$RUN_CWD" && export PYTHONWARNINGS="ignore::SyntaxWarning" && "${cmd_arr[@]}" </dev/null > "$raw_out" 2>&1 )
-            cmd_rc=$?
-        else
-            ( cd "$RUN_CWD" && export PYTHONWARNINGS="ignore::SyntaxWarning" && "${cmd_arr[@]}" </dev/null > "$raw_out" 2>&1 ) &
-            local pid=$!
+        ( cd "$RUN_CWD" && export PYTHONWARNINGS="ignore::SyntaxWarning" && "${cmd_arr[@]}" </dev/null > "$raw_out" 2>&1 ) &
+        local pid=$!
+        active_pid="$pid"
 
-            local i=0
-            while kill -0 "$pid" 2>/dev/null; do
-                local elapsed=$((SECONDS - start_sec))
-                local char="${spin:$((i % 4)):1}"
-                if [ "$has_tty" -eq 1 ]; then
-                    { printf "\r  [%d/%d] [%s] Running: %-24s (%ds) [press 's' to skip]   " "$idx" "$TOTAL" "$char" "$cmd" "$elapsed" >/dev/tty; } 2>/dev/null || true
-                    local key=""
-                    if read -r -s -n 1 -t 0.25 key </dev/tty 2>/dev/null; then
-                        if [ "$key" = "s" ] || [ "$key" = "S" ]; then
-                            pkill -9 -P "$pid" 2>/dev/null
-                            kill -9 "$pid" 2>/dev/null
-                            wait "$pid" 2>/dev/null
-                            skipped=1
-                            break
-                        fi
-                    fi
-                else
-                    sleep 0.1
-                fi
-                i=$((i + 1))
-            done
-
-            if [ "$skipped" -eq 0 ]; then
+        local i=0
+        while kill -0 "$pid" 2>/dev/null; do
+            if [ "$aborted" -eq 1 ]; then
+                _ns_kill_tree "$pid"
                 wait "$pid" 2>/dev/null
-                cmd_rc=$?
+                break
             fi
+            local elapsed=$((SECONDS - start_sec))
+            if [ "$max_wait" -gt 0 ] && [ "$elapsed" -ge "$max_wait" ]; then
+                _ns_kill_tree "$pid"
+                wait "$pid" 2>/dev/null
+                timed_out=1
+                break
+            fi
+            local char="${spin:$((i % 4)):1}"
+            if [ "$has_tty" -eq 1 ]; then
+                { printf "\r  [%d/%d] [%s] Running: %-24s (%ds/%ds) [press 's' to skip]   " "$idx" "$TOTAL" "$char" "$cmd" "$elapsed" "$max_wait" >/dev/tty; } 2>/dev/null || true
+                local key=""
+                if read -r -s -n 1 -t 0.25 key </dev/tty 2>/dev/null; then
+                    if [ "$key" = "s" ] || [ "$key" = "S" ]; then
+                        _ns_kill_tree "$pid"
+                        wait "$pid" 2>/dev/null
+                        skipped=1
+                        break
+                    fi
+                fi
+            else
+                sleep 0.05
+            fi
+            i=$((i + 1))
+        done
+
+        active_pid=""
+        if [ "$aborted" -eq 1 ]; then
+            rm -f "$raw_out" "$tmp_out"
+            _ns_tty "\n[!] nsshow aborted by Ctrl+C."
+            trap - INT
+            return 130
+        fi
+
+        if [ "$skipped" -eq 0 ] && [ "$timed_out" -eq 0 ]; then
+            wait "$pid" 2>/dev/null
+            cmd_rc=$?
         fi
 
         local total_elapsed=$((SECONDS - start_sec))
 
-        if [ "$skipped" -eq 0 ]; then
+        if [ "$skipped" -eq 0 ] && [ "$timed_out" -eq 0 ]; then
             if [ -s "$raw_out" ]; then
                 LC_ALL=C grep -a -vE "SyntaxWarning:|sdx_matched_bug_report" "$raw_out" | _ns_strip_ansi > "$tmp_out"
             fi
@@ -224,7 +255,7 @@ nsshow() {
         rm -f "$raw_out"
 
         # Console folder-rename guard: stop repeating 'Pattern not found' across all 8 ADM checks
-        if [ "$BTYPE" = "ADM" ] && [ "$idx" -eq 1 ] && [ "$skipped" -eq 0 ] && grep -qi "Pattern not found for 'NetScaler_ADM'" "$tmp_out" 2>/dev/null; then
+        if [ "$BTYPE" = "ADM" ] && [ "$idx" -eq 1 ] && [ "$skipped" -eq 0 ] && [ "$timed_out" -eq 0 ] && grep -qi "Pattern not found for 'NetScaler_ADM'" "$tmp_out" 2>/dev/null; then
             {
                 echo "================================================================================"
                 echo ">>> COMMAND: $cmd"
@@ -247,6 +278,8 @@ nsshow() {
             echo "================================================================================"
             if [ "$skipped" -eq 1 ]; then
                 echo "[SKIPPED BY USER after ${total_elapsed}s]"
+            elif [ "$timed_out" -eq 1 ]; then
+                echo "[TIMED OUT after ${total_elapsed}s (limit: ${max_wait}s; override via NS_SHOW_TIMEOUT=<sec>)]"
             else
                 cat "$tmp_out"
             fi
@@ -256,12 +289,15 @@ nsshow() {
 
         if [ "$has_tty" -eq 1 ]; then
             if [ "$skipped" -eq 1 ]; then
-                { printf "\r  [%d/%d] [SKIP] %-24s (skipped at %ds)                    \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/tty; } 2>/dev/null || true
+                { printf "\r  [%d/%d] [SKIP]    %-24s (skipped at %ds)                      \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/tty; } 2>/dev/null || true
+            elif [ "$timed_out" -eq 1 ]; then
+                { printf "\r  [%d/%d] [TIMEOUT] %-24s (killed at %ds)                       \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/tty; } 2>/dev/null || true
             else
-                { printf "\r  [%d/%d] [DONE] %-24s (%ds)                                \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/tty; } 2>/dev/null || true
+                { printf "\r  [%d/%d] [DONE]    %-24s (%ds)                                  \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/tty; } 2>/dev/null || true
             fi
         fi
     done
+    trap - INT
 
     _ns_tty "\n[*] Phase 2 complete. Saved to: $OUTFILE"
     if [ "$NO_PROMPT" -eq 0 ] && [ "$has_tty" -eq 1 ] && [ -t 1 ] && [ "${_NS_REC_ACTIVE:-0}" != "1" ]; then
