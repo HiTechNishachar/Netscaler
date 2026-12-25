@@ -170,7 +170,7 @@ nsshow() {
     local spin='|/-\'
     local has_tty=0
     [ -t 0 ] && [ -r /dev/tty ] && has_tty=1
-    local max_wait="${NS_SHOW_TIMEOUT:-45}"
+    local max_wait="${NS_SHOW_TIMEOUT:-0}"
     local active_pid=""
     local aborted=0
 
@@ -211,7 +211,9 @@ nsshow() {
             fi
             local char="${spin:$((i % 4)):1}"
             if [ "$has_tty" -eq 1 ]; then
-                { printf "\r  [%d/%d] [%s] Running: %-24s (%ds/%ds) [press 's' to skip]   " "$idx" "$TOTAL" "$char" "$cmd" "$elapsed" "$max_wait" >/dev/tty; } 2>/dev/null || true
+                local t_lbl="${elapsed}s"
+                [ "$max_wait" -gt 0 ] && t_lbl="${elapsed}s/${max_wait}s"
+                { printf "\r  [%d/%d] [%s] Running: %-24s (%s) [press 's' to skip]   " "$idx" "$TOTAL" "$char" "$cmd" "$t_lbl" >/dev/tty; } 2>/dev/null || true
                 local key=""
                 if read -r -s -n 1 -t 0.25 key </dev/tty 2>/dev/null; then
                     if [ "$key" = "s" ] || [ "$key" = "S" ]; then
