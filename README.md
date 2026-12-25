@@ -47,7 +47,7 @@ Built so that **any engineer**—whether on their first week or leading an escal
 ## Quick Start, Self-Update & Team Sharing
 
 ### 1. First-Time Install on the FreeBSD Analysis Server
-Run this one-liner in MobaXterm / SSH to pull the latest toolkit directly from GitHub, install `~/.bashrc` and `~/.ns_toolkit/`, set colleague-shareable permissions, and verify health:
+Run this one-liner in Terminal Emulator of choice / SSH to pull the latest toolkit directly from GitHub, install `~/.bashrc` and `~/.ns_toolkit/`, set colleague-shareable permissions, and verify health:
 
 ```bash
 T=$(mktemp -d /tmp/ns_init.XXXXXX) && \
@@ -70,7 +70,7 @@ nsupdate --with-bashrc     # Also backs up and updates ~/.bashrc from bashrc_loa
 ### 3. Sharing With Colleagues on the Same Server
 Because the loader resolves its own path dynamically (`_NS_TOOLKIT_DIR`), teammates on the same FreeBSD host can use your toolkit immediately without copying anything—they just add one line to their own `~/.bashrc`:
 ```bash
-source /home/<your_username>/.ns_toolkit/load_toolkit.sh
+source /home/CITRITE/brahmadatt.mishra/.ns_toolkit/load_toolkit.sh
 ```
 *(Read-only for colleagues: `nsupdate` checks `[ -w "$_NS_TOOLKIT_DIR" ]` so only the toolkit owner can overwrite modules.)*
 
