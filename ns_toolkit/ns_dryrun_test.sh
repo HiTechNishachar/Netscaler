@@ -492,6 +492,39 @@ EOF
         FAIL=$((FAIL + 1))
     fi
 
+    # Assert 11 & 12: nsmatch nitro.log noise/rotation fix + ADC-only Same-Node Snapshots pairing
+    SN_DIR="$TMP_BASE/same_node_case"
+    SN_OLD="$SN_DIR/collector_P_172.16.1.6_15Dec2026_06_00"
+    SN_NEW="$SN_DIR/collector_P_172.16.1.6_24Dec2026_13_18"
+    mkdir -p "$SN_OLD"/{nsconfig,shell,var/log} "$SN_NEW"/{nsconfig,shell,var/log}
+    printf "#NS14.1 Build 73.49\nset ns config -IPAddress 172.16.1.6 -netmask 255.255.255.0\n" > "$SN_OLD/nsconfig/ns.conf"
+    printf "#NS14.1 Build 73.66\nset ns config -IPAddress 172.16.1.6 -netmask 255.255.255.0\n" > "$SN_NEW/nsconfig/ns.conf"
+    echo "Tue Dec 15 06:00:00 UTC 2026" > "$SN_OLD/shell/date.out"
+    echo "Thu Dec 24 13:18:00 UTC 2026" > "$SN_NEW/shell/date.out"
+    # Create an old nitro.log.6 with an old error + active nitro.log with 20 ADM_User Success lines + 1 real ERROR
+    echo 'Dec 15 06:59:00 ns httpd: [10] User admin - ADM_User CONSOLE_ONPREM_SERVER - Remote_ip 203.199.56.2 - Status "{ \"errorcode\": 9999, \"severity\": \"ERROR\" }"' > "$SN_NEW/var/log/nitro.log.6"
+    echo 'Dec 24 11:58:00 ns httpd: [11] User admin - ADM_User CONSOLE_ONPREM_SERVER - Remote_ip 203.199.56.2 - Status "{ \"errorcode\": 2626, \"message\": \"Real nitro failure\", \"severity\": \"ERROR\" }"' > "$SN_NEW/var/log/nitro.log"
+    for k in $(seq 1 20); do
+        printf 'Dec 24 11:59:%02d ns httpd: [12] User admin - ADM_User CONSOLE_ONPREM_SERVER - Remote_ip 203.199.56.2 - Method GET - Status "Success"\n' "$k" >> "$SN_NEW/var/log/nitro.log"
+    done
+
+    out_sn=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$SN_DIR' && nsmatch" </dev/null 2>&1)
+    if echo "$out_sn" | grep -q "Same-Node Snapshots" && echo "$out_sn" | grep -q "NS14.1 Build 73.49 -> NS14.1 Build 73.66" && ! echo "$out_sn" | grep -q "Console & Agent Side"; then
+        echo "[PASS] [ADV-NSMATCH-PAIR] nsmatch detected Same-Node Snapshots, highlighted firmware jump & skipped empty MPS block."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-NSMATCH-PAIR] nsmatch failed Same-Node Snapshots / firmware jump / empty MPS skip!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    if echo "$out_sn" | grep -q "CONSOLE_ONPREM_SERVER @ 203.199.56.2 | Last OK: Dec 24 11:59:20" && echo "$out_sn" | grep -q "Real nitro failure" && ! echo "$out_sn" | grep -q "nitro.log.6" && ! echo "$out_sn" | grep -q 'Status "Success"'; then
+        echo "[PASS] [ADV-NSMATCH-NITRO] nsmatch summarized API pollers, surfaced real ERROR over Success chatter & used newest nitro.log."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-NSMATCH-NITRO] nsmatch nitro.log poller summary, error filter, or newest-first ordering failed!"
+        FAIL=$((FAIL + 1))
+    fi
+
     echo -e "\n================================================================================"
     echo "DRY-RUN SUMMARY: PASS=$PASS | FAIL=$FAIL | SKIP=$SKIP"
     echo "================================================================================"
