@@ -1,0 +1,66 @@
+# ==============================================================================
+# SAMPLE DIRECTORY STRUCTURE: NetScaler SDX (Dual-Layer: FreeBSD SVM + XenServer Dom0)
+# Typical Folder Name: SDX_<SVM_IP>_<DDMonYYYY>_<HH>_<MM>_<SS>/
+# Detected By Toolkit : _NS_TYPE="SDX"
+#                       _NS_SVM_ROOT  -> SDX/Management_Service_*
+#                       _NS_DOM0_ROOT -> bug-report-*
+# ==============================================================================
+
+SDX_10.10.1.30_24Dec2026_12_00_00/
+├── SDX/
+│   └── Management_Service_10.10.1.30__24Dec2026_12_00_00/   # <--- FreeBSD SVM (_NS_SVM_ROOT; nsshow auto-cds here!)
+│       ├── etc/
+│       │   ├── ntp.conf
+│       │   └── resolv.conf
+│       ├── mps/
+│       │   └── version.conf               # SVM firmware version
+│       ├── shell/
+│       │   ├── df-akin.out                # SVM disk space
+│       │   ├── disk_usage.txt             # Top disk space hogs (parsed by mpshealth)
+│       │   ├── top-b.out                  # SVM CPU/RAM
+│       │   ├── ps-aluxwr.out              # SVM daemons (mps_control, postgres, etc.)
+│       │   ├── date.out                   # SVM clock/TZ
+│       │   ├── netstat-rn.out             # SVM routing table
+│       │   └── lmstat.out                 # FlexLM license status (parsed by mpslic)
+│       └── var/
+│           ├── log/
+│           │   ├── messages*
+│           │   ├── license.log*
+│           │   └── ProdlicSDK1.log        # SDX pooled licensing SDK log (glob-scanned in 04_recent_logs.txt)
+│           └── mps/
+│               ├── log/
+│               │   ├── initsvm.log        # SDX SVM detection marker
+│               │   ├── installsvm.log
+│               │   ├── mps_inventory.log*
+│               │   ├── mps_service.log*
+│               │   ├── postgresql-2026-10-05_000000.log.gz  # Dated Postgres logs
+│               │   ├── DbCorruptionCheck.log
+│               │   └── cc_on_prem_las.log*
+│               ├── mpsdb/
+│               │   ├── xen.csv            # XenServer version, BIOS, XenIP, is_xen_reachable (exact column check!)
+│               │   ├── svm_memory.csv     # SVM memory allocation
+│               │   ├── xen_health_*.csv   # Xen health checks (header skipped, bare 'false' ignored)
+│               │   ├── ha_info.csv
+│               │   └── las_license_*.csv
+│               └── system_health/
+│                   ├── show_summary.txt   # XML SR-IOV VF allocation (<device>eth2</device>)
+│                   ├── ipmi_sensor_list.txt      # Hardware sensors (pipe-anchored cr/nc/nr check)
+│                   └── ipmitool_sel_elist.txt    # Hardware SEL events
+└── bug-report-20261224120000/             # <--- XenServer Dom0 Linux (_NS_DOM0_ROOT)
+    ├── etc/
+    │   ├── sdx-inventory                  # SDX platform model, product version & build
+    │   └── xensource-inventory
+    ├── df-alT.out                         # Dom0 partition usage (flagged >90% in nstriage)
+    ├── mdstat.out                         # Dom0 Software RAID (/proc/mdstat -> degraded [_U] flagged [CRITICAL])
+    ├── qat-all.txt                        # Intel QAT SSL VF hardware status (parsed by mpshealth)
+    ├── list_domains.out                   # Running Xen VPX domains
+    ├── xl-dmesg.out                       # Xen hypervisor boot/hardware/MCE/IOMMU messages
+    ├── ip-route.out                       # Dom0 routing table (fallback for nsroute)
+    └── var/
+        └── log/
+            ├── xensource.log*             # XenServer management daemon errors
+            ├── SMlog*                     # Storage Manager errors
+            ├── hypervisor.log*
+            ├── lom_update-*               # LOM firmware update logs
+            └── openvswitch/
+                └── ovs-vswitchd.log*      # Open vSwitch networking errors

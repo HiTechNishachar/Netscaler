@@ -1,0 +1,46 @@
+# ==============================================================================
+# SAMPLE DIRECTORY STRUCTURE: NetScaler Console Agent (Cloud / On-Prem)
+# Typical Folder Name: NetScaler_ADM_Agent_cloud_<IP>_<DDMonYYYY>_<HH>_<MM>_<SS>/
+# Detected By Toolkit : _NS_TYPE="ADM_AGENT"
+# ==============================================================================
+
+NetScaler_ADM_Agent_cloud_10.10.1.50_24Dec2026_12_00_00/
+├── etc/
+│   ├── ntp.conf                               # NTP config (checked by mpsagent & _ns_get_tz)
+│   └── resolv.conf                            # DNS servers (checked by mpsagent)
+├── mps/
+│   └── version.conf                           # Agent build version
+├── mpsconfig/
+│   └── .lmp/
+│       └── agent                              # Primary Console Agent detection marker
+├── shell/
+│   ├── df-akin.out
+│   ├── disk_usage.txt
+│   ├── top-b.out
+│   ├── ps-aluxwr.out                          # mps_cloudagent, sdc, nstelemetry, lstream
+│   ├── date.out                               # Optional (if missing, _ns_get_tz falls back to tail mps_cloudagent.log)
+│   └── netstat-rn.out
+└── var/
+    ├── log/
+    │   ├── messages*
+    │   └── lstream.log* / nsulfd.log*
+    ├── ulflog/
+    │   └── libulfd.log* / loggateway.log*     # Scanned by mpstelem & mpslg
+    ├── sdc/
+    │   └── log/
+    │       └── sdc.log*                       # Service Delivery Controller errors (mpsagent & 04_recent_logs.txt)
+    └── mps/
+        ├── nstelemetry/
+        │   └── version.conf                   # Telemetry version (token optional on Agent)
+        └── log/
+            ├── mps_cloudagent.log*            # Cloud tunnel, AgentMsgRouterClient, trace-id/span-id, errorcode:
+            ├── agent_self_healing.log*        # Agent watchdog / restart events
+            ├── register_agent_cloud.py.log*   # Cloud Console registration URL (*.adm.cloud.com) & proxy/mTLS errors
+            ├── agent_time_sync.py.log*        # Clock skew / NTP sync errors
+            ├── agent_diag.py.log*             # Agent connectivity diagnostics
+            ├── agent_upgrade.log*             # Auto-upgrade logs
+            ├── nstelemetry.log*               # Telemetry upload errors (407 proxy, TLS, timeouts)
+            ├── console_tlmy_download.py.log.1.gz   # Python .1.gz rotated logs (captured in nsdeep -q!)
+            ├── tlmy_forwarder.py.log*
+            ├── mps_afdecoder.log*             # AppFlow decoder drops
+            └── mps_afanalytics.log*

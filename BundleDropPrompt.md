@@ -1,70 +1,69 @@
-# Offline Bundle Analysis Strategy
+# Offline Support Bundle Analysis Strategy (Toolkit v3.0 Modular)
 
-The customer just uploaded the offline support bundle. Let's pause the live chat strategy and switch to analyzing these files locally on the FreeBSD analysis server.
+The customer just uploaded the offline support bundle and it is extracted on my FreeBSD analysis server. Let's switch from live troubleshooting to analyzing these offline files locally.
 
-As my mentor, please guide me through this. To keep our workflow smooth, flexible, and effortless, please follow these guidelines:
+As my mentor, please guide me through this investigation using these rules:
 
-1. **The Toolkit + Raw Fallback:** I have a custom FreeBSD `.bashrc` toolkit loaded (listed below) that automatically detects and caches the bundle root (`_ns_ctx`) from anywhere inside the bundle or case folder. Whenever possible, suggest my toolkit command with the exact flag. However, **always provide the actual raw native command alongside it** in case we need to tweak the syntax or run a custom query.
-2. **Freedom to Explore:** My toolkit is for speed and consistency. If we need a specific `nsconmsg`, `zgrep`, `tshark`, or `awk` command that isn't in my toolkit, generate the full native command for me.
-3. **Click-to-Copy:** Put every command (both my toolkit command and the raw fallback) inside a `code block` so I can copy it with one click.
-4. **Pacing:** Explain briefly what we are looking for (ELI5), give me just 1 or 2 commands to run, and wait for me to paste the output.
+1. **Toolkit Command + Raw Native Fallback:** I have the **NetScaler Modular Analysis Toolkit v3.0** loaded on my FreeBSD analysis server (reference below). Whenever a toolkit command fits, give me the exact toolkit command and flags. **Always provide the raw native command (`nsconmsg`, `zgrep`, `awk`, `tshark`, etc.) right alongside it** so I learn the underlying mechanics and can tweak queries if needed.
+2. **Strictly Read-Only Discipline:** Never suggest commands that unzip, modify, or overwrite files inside the customer's extracted bundle directory (e.g., no `gunzip` in place, no `show -gz`). Always read compressed logs in RAM (`zgrep`, `zcat`).
+3. **Freedom to Go Beyond the Toolkit:** If we need a custom `nsconmsg`, `zgrep`, `awk`, or `tshark` one-liner that isn't covered by a toolkit function, generate the full FreeBSD-compatible native command for me.
+4. **Click-to-Copy Code Blocks:** Put every command (both the toolkit command and the raw fallback) inside a `code block` for one-click copy.
+5. **Pacing:** Briefly explain *what* we are checking and *why* (ELI5), give me just **1 or 2 commands** to run, and wait for me to paste the output before moving to the next step.
 
 ---
 
-## MY ACTIVE TOOLKIT REFERENCE
-*(Context-aware: works from anywhere deep inside logs, or from the case root `/upload/ftp/<case>/` via an automatic bundle picker. All log extractors are pager-safe via `less -SRFX`.)*
+## MY ACTIVE TOOLKIT v3.0 REFERENCE
 
-### Context & Master Triage
-*   `nstriage` — Full Master Triage: runs `sysinfo`, Phase 1 Silent-Killer Hunter (disk/cores, ARP/MAC, CPU/mem/Bigfoot, licensing/legacy `.lic`, HA & unsaved config drift, Deep SSL audit for expired/unlinked/unbound certs, DOWN entities, AAA/WAF, monitors), prints an **Executive Scorecard**, auto-saves to `triage_output/nstriage_report.txt`, runs Phase 2 (`nsshow`), and rings `alert`.
-*   `nstriage -q` — Quick 5-second mode: runs Phase 1 + Executive Scorecard + auto-save (skips Phase 2 `show` suite).
-*   `nsshow [-gz]` — Runs Phase 2 auto-detected `show` suite (`ADC`, `ADM`, or `SDX`) into `triage_output/show_triage.txt` (press `s` to skip slow checks).
-*   `sysinfo` — Prints Platform (`VPX`/`MPX`/`SDX`/`BLX`/`ADM`/`ADM_AGENT`), Firmware Version, Serial, Host ID, HA State, Kernel, Uptime, CPU, and RAM.
-*   `allnewnslog [sec]` — Loops through all rotated `var/nslog/newnslog*` directories and runs `nsconmsg -d <sec> -s disptime=1` (default 300s).
-*   `nsctx [-r]` / `nsroot` — Shows/resets cached bundle root & type | Jumps (`cd`) back to bundle root.
+**Automatic 5-Way Detection (`_ns_ctx`):** Works from anywhere deep inside a bundle OR from the case root `/upload/ftp/<CASE_NUM>/`. Auto-detects in priority order: **`SDX` → `ADM_AGENT` → `ADM` (Console) → `BLX` (Linux) → `ADC` (VPX / VPX-on-SDX / MPX)**, and automatically links SDX `Management_Service_*` + `bug-report-*` and Console `.mps` + `.provisioning` + `.stylebooks`.
 
-### Topology, Config, HA & Licensing
-*   `nsips` — Full topology (NSIP, SNIPs, VIPs with IP:Port, Backend Servers with bound ports).
-    *   `nsips <name_or_ip>` — Traces full traffic flow (`Frontend CS -> LB/VPN -> Service/ServiceGroup -> Backend IPs`) and generates a Wireshark filter.
-    *   `nsips -w <name_or_ip>` — Outputs **only** the copy-paste Wireshark filter.
-    *   `nsips -v [filter]` — Lists Virtual Servers only.
-    *   `nsips -s` — Shows NSIP, SNIPs, VLAN bindings, netProfiles, and static routes.
-*   `nslist` — Summary of all vServers (`-v`), Services (`-s`), and ServiceGroups (`-g`).
-    *   `nslist <name>` (or `-d <name>`) — Full definition, bindings, monitors, SSL profile/certs, and live status from `showcmds.txt`.
-*   `nsdiff` — Interactive 2-step config comparer across saved `ns.conf`, `ns_running_config.conf`, `.0`/`.1`/`.bak`, and `unified.conf`.
-    *   `nsdiff -q` — Quick 1-line check for unsaved changes between saved `ns.conf` and running config.
-*   `nsha` — Parses `show ha node` and `show ha syncFailures` (falls back to `show_ha.txt` / `newnslog`).
-*   `nslic` — Parses `show ns license*`, flags legacy `.lic` files in `nsconfig/license/`, and checks logs for expiration/grace period warnings.
-*   `nsroute [text]` — Views or searches `netstat-rn.out`.
+**Unified WinSCP Output Folder:** All reports save cleanly (ANSI-stripped, read-only) into `/upload/ftp/<CASE_NUM>/<CASE_NUM>_triage/<Role>-<IP>-<DateTime>/`:
+* `00_cross_bundle_match.txt` — Cross-bundle Clock/TZ table, ADC actual vs Console polled build, and 2-way `nitro.log` ↔ MPS log correlation
+* `01_nstriage_report.txt` — Phase 1 Silent-Killer Audit + Executive Scorecard (incl. `[TELEMETRY]` & NTP clock-war check)
+* `02_show_triage.txt` — Context-aware server `show` suite output (zero `-gz`, zero `SyntaxWarning`)
+* `03_system_inventory.txt` — Exact line-numbered TOC + all overview tools
+* `04_recent_logs.txt` — Exact line-numbered TOC + Chronological Smart-Dedup Scorecard & timeline (+ optional `-t` time slice)
+* `05_config_diff.txt` — (ADC/BLX) Structural + full Saved `ns.conf` vs Running config diff
+* `06_session_rec.txt` — Clean plain-text manual session transcript created whenever I run `rec`
 
-### SSL Certificates & Security
-*   `nscerts` — Status summary of all certs from `show ssl certKey` + automatically prints chains and bindings for any EXPIRED certs.
-    *   `nscerts <name>` — Full metadata, cert chain (`link ssl certKey`), and vServer/Service bindings for `<name>`.
-    *   `nscerts -e` — Shows **only** EXPIRED certs and where they are bound.
-    *   `nscerts -b [name]` — Shows all cert chains and active SSL bindings from `ns.conf`.
-*   `nssec` — Checks `ps-aux*` for suspicious processes, LogonPoint for web shells, and prints Top 10 Failed/Success SSH (`auth.log*`) and AAA (`ns.log*`) logins.
+### 1. Master Triage, Dossier & Session Recording
+* `nsdeep [-q] [-a] [-t "<pattern>"]` — One-command WinSCP dossier generator (`01_`–`05_`). Inside a bundle runs immediately; at case root opens a multi-select picker and auto-runs `nsmatch -s`. Use `-q` for fast live-call mode, `-a` for all bundles, `-t 'Dec 24 12:0[0-5]'` for a cross-log incident time slice.
+* `nstriage [-q | -f]` — Phase 1 silent-killer audit + Executive Scorecard → `01_nstriage_report.txt` (`-q` skips Phase 2 `show`; `-f` runs fast `nsshow -f`). Checks disk (excludes FreeBSD RAM disk `/` on ADC, keeps `/` on BLX), nested MPX cores + `UNO_*.txt` + `core_not_uploaded.out`, crash-anchored sweep, ARP/MAC, NTP clock-steps + `vmtoolsd`, RAM sizing (FreeBSD + Linux `KiB`/`MiB`/`GiB`), MPX IPMI/SMART, `.laslicinfo` JSON + legacy `.lic`, HA & `error_ns.conf`, unsaved config drift (`nsdiff -q`), quote-aware SSL, DOWN entities, AAA/WAF/monitors, DB/Agent/SDX RAID & `[TELEMETRY]`.
+* `nsshow [-f] [--noprompt]` — Runs context-aware server `show` suite → `02_show_triage.txt` (press `s` to skip slow checks).
+* `rec [status | stop]` — Records my manual commands & clean output into `06_session_rec.txt` (auto-disables pager; auto-stops on 2h idle or leaving folder).
+* `nsctx [-r]` / `nsroot` / `cs <case>` — Show/reset cached bundle context | Jump back to bundle root | Jump to `/upload/ftp/<case>`.
 
-### Smart Log Extractors & Viewers (All Pager-Safe)
-*   `nslg [text]` — Interactive `less` pager for `ns.log*` (auto-decompresses `.gz`), or `zgrep` across all rotated logs.
-*   `nscfg [text]` — Interactive `less` pager for `ns.conf*`, or `grep` across all archived configs.
-*   `nstime <pattern>` — Searches both `ns.log*` and `messages*` for a timestamp pattern.
-*   `nswaf [filter]` — Extracts `APPFW_*` and `BOT_*` blocks from `ns.log*`.
-*   `nsauth [filter]` — Extracts AAA, SAML, LDAP, LOGIN, and EPA events from `ns.log*`.
-*   `nsvpn [filter]` — Extracts SSLVPN, STA ticket, and ICA drops from `ns.log*`.
-*   `nshttp [filter]` — Extracts HTTP 5xx errors from `httperror.log*`.
-*   `nsapi [filter]` — Extracts Nitro API errors from `nitro.log*`.
-*   `nsnotice` — Extracts backend monitor UP/DOWN flaps from `notice.log*`.
-*   `nsboot` — Extracts reboots and panics from `messages*` and `dmesg*`.
-*   `nscrashes` — Lists physical core/crash dumps in `var/crash/` and `var/core/`.
-*   `nsoffline` — Dumps pre-extracted HA/entity events from `offline_analysis/event_newnslog*`.
-*   `mpslg <pattern>` — Searches ADM logs in `var/mps/log/` and `var/sdc/log/`.
-*   `nsps [text]` — Views or searches `ps-alux*` / `ps-aux*`.
-*   `ff <name>` / `ft <text>` / `json <file>` — Find filename | Binary-safe colored text search | Pretty-print JSON (`jq`).
+### 2. ADC / BLX / MPX Topology, Config, HA, Licensing & SSL
+* `sysinfo` — 5-way dashboard: Platform (`VPX`/`VPX-on-SDX`/`MPX`/`BLX`/`SDX`/`ADM`/`ADM_AGENT`), Firmware, Serial, Host ID, HA State, Active Partitions, 3-Tier Clock/TZ + NTP, Kernel, Uptime, CPU, RAM.
+* `nsips [name_or_ip | -v [q] | -s | -w <name_or_ip>]` — Full topology (`nsips`), trace CS → LB/VPN → Service/SG → Backend IPs + Wireshark filter (`nsips <q>`), VIPs only (`-v`), NSIP/SNIP/VLAN/NetProfile/routes (`-s`), or Wireshark filter only (`-w`).
+* `nslist [name | -v [q] | -s [q] | -g [q] | -d <name>]` — Summary tables of vServers/Services/ServiceGroups, or full definition + bindings + SSL + live status for `<name>`.
+* `nsdiff [-q | -f | <fileA> <fileB>]` — Interactive 2-step config comparer (`nsdiff`), 1-line unsaved drift check (`-q`, timestamp-aware + strips CLI `Done`), or non-interactive full Saved vs Running diff (`-f`). Separates `[STRUCTURAL CHANGES ONLY]` from running-config explicit defaults.
+* `nscerts [name | -e | -b [name]]` — Quote-aware SSL audit (handles spaces in certKey names). Summary + expired chains/bindings (`nscerts`), expired only (`-e`), or all chains & bindings (`-b`).
+* `nsha` — Parses `show ha node`, `show ha syncFailures`, fallback `show_ha.txt`/`newnslog`, and `var/nssynclog/sync_batch_status.log`.
+* `nslic` — Live `show ns license*`, decodes `nsconfig/license/.laslicinfo` JSON, detects Online JWT vs Offline LAS blobs, checks `las_cert.pem` expiry, flags legacy `.lic` conflicts, and scans logs for expiry/grace warnings.
+* `nssec` — Suspicious processes, `LogonPoint` web shells, Top 10 Failed/Success SSH (`auth.log*`) & Gateway AAA (`ns.log*`) logins.
 
-### PCAP & SSL/TLS Decryption (`tshark` / `editcap`)
-*   `pcap-inject <keys> <in.pcap> [out.pcapng]` — Embeds SSL master keys directly into a `.pcapng` for instant Wireshark decryption.
-*   `pcap-sni <trace>` — Lists TLS ClientHello versions and SNI hostnames.
-*   `pcap-http <trace>` — Lists HTTP requests (time, src/dst, method, host, URI).
-*   `pcap-conv <trace>` / `pcap-endp <trace>` — TCP conversations | IP endpoints.
-*   `pcapinfo <trace>` / `pcapmerge <out> <in1> <in2>` — Trace stats (`capinfos`) | Merge captures (`mergecap`).
+### 3. Console (ADM), Agent, SDX, Telemetry, CVE & Cross-Bundle
+* `mpshealth` — Disk partitions + Top 15 space hogs (`disk_usage.txt`), daemons, `ha_info.csv`, `system_health/*`, cores; on **SDX**, adds `xen.csv`, `xen_health_*.csv`, IPMI/SEL, SR-IOV VFs, and Dom0 `mdstat.out` (RAID), `df-alT.out`, `qat-all.txt`, `xl-dmesg.out`, and `xensource`/`SMlog`/`OVS`.
+* `mpsagent [filter]` — Console Agent DNS/NTP/time-sync, Cloud tunnel & proxy (`407`/`502`/`503`)/mTLS blockers, `mps_cloudagent.log*`, self-healing/diag/upgrade, and `var/sdc/log/sdc.log*`.
+* `mpstelem [filter]` — Telemetry / CallHome pipeline verdict, token, log size, last upload success vs proxy/TLS errors, and Logstream/ULFD logs.
+* `mpsdb [filter]` — PostgreSQL/PGXL/Redis audit (`DbCorruptionCheck.log`, dated `postgresql-*.log*`, `pgxl_node_client*`, connection slots, `db_distribution_mini.txt`).
+* `mpslic [filter]` — Console/SDX pooled & LAS licensing (`las_license_*.csv`, `lmstat.out`, `cc_on_prem_las.log*`, `ProdlicSDK*.log*`).
+* `mpsinv [filter]` — Device inventory/NITRO polling errors (`401`/`403`/TLS/timeout), `mps_event`/`mps_service`, AppFlow (`mps_afdecoder*`, `mps_afanalytics*`), and linked `.provisioning`/`.stylebooks` errors.
+* `mpscve [CVE_ID | ADC_IP]` — Security Advisory / CVE audit + stale-inventory false-positive check against `ns.csv` & telemetry.
+* `mpslg <pattern>` — Unified read-only `zgrep` across `var/mps/log`, `var/sdc/log`, `var/ulflog`, sibling logs, and SDX Dom0 `var/log`.
+* `nsmatch [IP | CVE] [-s]` — Cross-bundle Clock/TZ table, ADC actual vs Console polled build check, and 2-way `nitro.log` ↔ MPS log correlation (`-s` saves `00_cross_bundle_match.txt`).
 
-**Based on the context of this case, what is the very first thing we should look at in this bundle?**
+### 4. Raw Log Hunters, Multi-Folder Telemetry & Utilities
+* `nslg [q]` / `nscfg [q]` / `nstime <ts>` — Step/search `ns.log*` | Step/search `ns.conf*` | Cross-log timestamp search (`ns.log*`, `messages*`, `notice.log*`, `nitro.log*`).
+* `nswaf [q]` / `nsauth [q]` / `nsvpn [q]` / `nsnotice [q]` / `nshttp [q]` / `nsapi [q]` — Raw unfiltered extractors for AppFW/Bot, AAA/SAML/LDAP, SSLVPN/STA/ICA, monitor flaps, HTTP 5xx (`httperror*.log*`), and NITRO API JSON errors.
+* `nscrashes` / `nsboot` / `nsoffline` / `nsps [q]` / `nsroute [q]` — Cores + `UNO_*.txt` + `core_not_uploaded.out` | Reboots/panics/`blx-boot.log` | `offline_analysis/event_newnslog*` | Process table | Routing table.
+* `allnewnslog [mode] [interval_sec]` — Loops all `var/nslog/newnslog*` folders with `nsconmsg -d <mode> [-T <sec>] -s disptime=1` (default mode: `event`).
+* `ff <name>` / `ft <text>` / `json <file>` — Filename search | Binary-safe text search | Colorized JSON viewer.
+
+### 5. PCAP & SSL/TLS Decryption (`tshark` / `editcap`)
+* `pcap-inject <keys> <in.pcap> [out.pcapng]` — Embeds TLS keys directly into `.pcapng` for instant Wireshark decryption.
+* `pcap-sni <trace>` / `pcap-http <trace>` / `pcap-conv <trace>` / `pcap-endp <trace>` / `pcapinfo` / `pcapmerge`.
+
+---
+
+**Based on the context of this case, what is the very first thing we should run or inspect in this bundle?**

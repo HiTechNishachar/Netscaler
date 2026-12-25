@@ -1,0 +1,79 @@
+# ==============================================================================
+# SAMPLE DIRECTORY STRUCTURE: NetScaler ADC VPX (FreeBSD)
+# Typical Folder Name: collector_P_<NSIP>_<DDMonYYYY>_<HH>_<MM>/
+#                      (P = Primary, S = Secondary)
+# Detected By Toolkit : _NS_TYPE="ADC" | sysinfo HW_TYPE="VPX"
+# ==============================================================================
+
+collector_P_10.10.1.10_24Dec2026_12_00/
+├── nsconfig/
+│   ├── ns.conf                        # Active saved configuration (parsed by nsips, nslist, nsdiff, nscerts)
+│   ├── ns.conf.0                      # Previous saved config backup (compare via nsdiff)
+│   ├── ns.conf.NS13.1-53.24           # Pre-upgrade config backup (tagged UPGRADE in nsdiff)
+│   ├── ns.conf.new / ns.conf.old      # Pending/rollback config snapshots
+│   ├── error_ns.conf                  # Non-empty = post-upgrade/boot config load errors! (flagged by nstriage)
+│   ├── warn_ns.conf / issues_ns.conf  # Boot/upgrade config warnings
+│   ├── ntp.conf                       # NTP servers (used by _ns_get_tz)
+│   ├── .callhome.conf                 # ADC CallHome settings (checked by mpstelem)
+│   ├── admautoreg.state               # NetScaler Console auto-registration state
+│   ├── license/
+│   │   ├── .laslicinfo                # LAS JSON entitlement (decoded by nslic & nstriage)
+│   │   ├── adm_jwt / ent_jwt          # Online LAS JWT tokens
+│   │   ├── offline_activation_blob    # Offline LAS blob (if air-gapped)
+│   │   ├── las_cert.pem               # LAS certificate (expiry decoded by nslic via openssl)
+│   │   └── legacy_file.lic            # Deprecated .lic file (flagged as LAS conflict warning)
+│   ├── partitions/
+│   │   └── AppPartition1/             # Admin Partitions (flagged in sysinfo -> check 'show -P')
+│   │       └── ns.conf
+│   └── ssl/                           # Certificate metadata / public files (keys stripped in bundles)
+├── shell/
+│   ├── showcmds.txt                   # Live CLI command dumps (show hardware, ha node, ssl certKey, lb vserver, license)
+│   ├── ns_running_config.conf         # Live running config (compared vs ns.conf by nsdiff; has CLI 'Done' lines)
+│   ├── df-akin.out                    # FreeBSD disk & inode usage (/ on /dev/md0 is 95-98% by design!)
+│   ├── sysctl-a.out                   # hw.physmem (RAM) & hw.ncpu (vCPUs)
+│   ├── dmidecode.out                  # Hypervisor/platform fingerprint (VMware, Azure, AWS, AHV)
+│   ├── uname-a.out                    # FreeBSD kernel version
+│   ├── uptime.out                     # Appliance uptime & load average
+│   ├── date.out                       # Tier-1 appliance local clock & timezone
+│   ├── ifconfig-a.out                 # Interface MACs (Host ID fallback) & link state
+│   ├── netstat-rn.out                 # Routing table (parsed by nsroute)
+│   ├── ps-aluxHwr.out                 # Process snapshot (NSPPE-*, ntpd, vmtoolsd, etc.)
+│   ├── ntpq-npcrv.out                 # NTP peer status & offset (checked for no_sys_peer in nstriage)
+│   └── top-b.out                      # Snapshot of CPU/RAM usage
+├── var/
+│   ├── log/
+│   │   ├── ns.log                     # Active traffic/AAA/WAF/VPN log (local + embedded GMT timestamps)
+│   │   ├── ns.log.0.gz ... ns.log.25.gz
+│   │   ├── messages                   # FreeBSD OS, kernel panics, HA, ARP/MAC chaos
+│   │   ├── messages.0.gz
+│   │   ├── notice.log / notice.log.0.gz   # Backend monitor UP/DOWN flaps (parsed by nsnotice)
+│   │   ├── nsvpn.log*                 # Dedicated SSLVPN log (parsed by nsvpn)
+│   │   ├── httperror.log*             # HTTP 5xx errors (parsed by nshttp)
+│   │   ├── httperror-vpn.log*         # Gateway/VPN HTTP 5xx errors (parsed by nshttp)
+│   │   ├── nitro.log*                 # NITRO API calls & JSON errorcodes (parsed by nsapi & nsmatch)
+│   │   ├── auth.log*                  # Management SSH/GUI logins (parsed by nssec)
+│   │   ├── ntpd.log*                  # NTP clock_step / spike_detect / no_sys_peer (nstriage clock-war check)
+│   │   ├── license.log* / ctxslsboc.log*  # Licensing & LAS activation logs
+│   │   ├── callhome.log*              # ADC CallHome upload logs (parsed by mpstelem)
+│   │   ├── admautoreg.log*            # Console registration logs (correlated by nsmatch)
+│   │   └── savecore.log* / fsck.log*  # Hidden OS/disk/crash alerts (checked by nstriage)
+│   ├── nslog/
+│   │   ├── dmesg.boot                 # Boot kernel log (checked by nsboot)
+│   │   ├── newnslog/                  # Active binary performance/event counters (nsconmsg)
+│   │   └── newnslog.0/ ...            # Rotated telemetry folders (looped by allnewnslog)
+│   ├── core/
+│   │   ├── directory_listing.txt      # Appliance-local timestamps of core dumps (filtered by _ns_filter_core_listing)
+│   │   └── NSPPE-00-1234.gz           # Packet Engine core dump (if uploaded)
+│   ├── crash/
+│   │   ├── directory_listing.txt      # Kernel vmcore inventory (also contains non-core support.tgz/newnslog noise)
+│   │   └── vmcore.0.gz                # FreeBSD kernel panic dump
+│   └── nssynclog/
+│       └── sync_batch_status.log      # HA config sync batch results (checked by nsha)
+├── offline_analysis/                  # Pre-computed server-side triage artifacts (when present)
+│   ├── event_newnslog                 # Pre-extracted HA/entity events (used by nsoffline & nstriage)
+│   ├── stats_newnslog                 # Pre-extracted totaled counters (used by nstriage)
+│   └── core_not_uploaded.out          # CRITICAL: cores existed on appliance but were NOT uploaded!
+└── bigfoot_analysis/                  # Pre-computed automated crash/leak/CPU reports (when present)
+    ├── failover_analysis.out
+    ├── ns_memleak.out
+    └── highpecpu.out

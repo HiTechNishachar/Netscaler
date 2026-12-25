@@ -1,0 +1,29 @@
+# ==============================================================================
+# SAMPLE DIRECTORY STRUCTURE: NetScaler MPX Hardware & VPX-on-SDX Differences
+# Detected By Toolkit : _NS_TYPE="ADC"
+#                       sysinfo HW_TYPE="MPX" or "VPX-on-SDX"
+# ==============================================================================
+# Shares the full ADC directory tree in adc_vpx.txt, PLUS these hardware-specific
+# fingerprints, IPMI/SMART telemetry files, and nested core directories:
+
+collector_P_10.10.2.10_24Dec2026_12_00/
+├── etc/
+│   ├── dh895xcc_ns_dev0.conf          # MPX Hardware fingerprint (Intel QAT SSL crypto card)
+│   └── dh895xccvf_ns_dev0.conf        # VPX-on-SDX fingerprint (SR-IOV SSL Virtual Function)
+├── shell/
+│   ├── dmidecode.out                  # Product Name: NSMPX-8900 / NSMPX-15000 (or Xen HVM on SDX)
+│   ├── xenstore_info.out              # VPX-on-SDX fingerprint (Xen guest metadata from SDX Dom0)
+│   ├── ipmitool_bmc_info.out          # MPX BMC / LOM firmware & hardware fingerprint
+│   ├── ipmitool_sensor_list.out       # MPX fans, PSUs, temps, voltages (pipe-anchored cr/nc/nr check in nstriage)
+│   ├── ipmitool_sel_elist.out         # MPX System Event Log (ECC memory, PSU redundancy lost, overheat)
+│   ├── ipmitool_raw_AC_DC_PSU0.out    # MPX Power Supply raw status
+│   └── smartctl_ada0.out              # MPX SSD/HDD SMART health (reallocated sectors, overall-health)
+└── var/
+    ├── core/
+    │   ├── directory_listing.txt      # Lists cores across numbered subdirectories
+    │   └── 1/                         # MPX numbered core subdirectory (scanned at maxdepth 4!)
+    │       ├── NSPPE-00-1234.gz       # Full core dump
+    │       └── UNO_NSPPE-00-1234.txt  # Pre-generated UNO crash stack-trace summary (shown by nscrashes & nstriage)
+    └── log/
+        ├── check_raid.log*            # Hardware RAID alerts (checked by nstriage)
+        └── pe_distrib_err.log*        # Packet Engine distribution errors (checked by nstriage)

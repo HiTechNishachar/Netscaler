@@ -1,0 +1,37 @@
+# ==============================================================================
+# SAMPLE DIRECTORY STRUCTURE: NetScaler BLX (Bare-Metal Linux)
+# Typical Folder Name: collector_P_<IP>_<DDMonYYYY>_<HH>_<MM>/
+# Detected By Toolkit : _NS_TYPE="BLX" | sysinfo HW_TYPE="BLX"
+# ==============================================================================
+
+collector_P_10.10.1.20_24Dec2026_12_00/
+├── etc/
+│   └── blx/
+│       └── blx.conf                   # Primary BLX marker! Contains worker-processes & total-hugepage-mem
+├── root/
+│   └── .blx/
+│       └── blx-mode                   # BLX mode marker (dedicated vs shared NIC mode)
+├── nsconfig/
+│   ├── ns.conf                        # NetScaler configuration (starts with #BLX14.1 Build ...)
+│   ├── ntp.conf                       # Or /etc/chrony.conf on Linux host
+│   └── license/
+│       └── .laslicinfo
+├── shell/
+│   ├── uname-a.out                    # Linux kernel (e.g., Linux blx-node 5.14.0 x86_64 GNU/Linux)
+│   ├── os-release.out                 # Linux distro (e.g., PRETTY_NAME="Red Hat Enterprise Linux 9.4")
+│   ├── df-h.out                       # Linux df (LVM lines may wrap across 2 lines; '/' IS checked >=90% on BLX!)
+│   ├── top-b.out                      # Linux top (KiB Mem / MiB Mem / GiB Mem parsed uniformly by nstriage)
+│   ├── ps-aux.out                     # Linux process table (blx-nsppe, etc.; parsed by nsps)
+│   ├── date.out                       # Host clock & timezone
+│   ├── ns_running_config.conf         # Live running config
+│   └── showcmds.txt                   # Live CLI show outputs
+└── var/
+    ├── log/
+    │   ├── blx-boot.log               # BLX startup/DPDK/hugepage initialization log (parsed by nsboot & nstriage)
+    │   ├── ns.log / ns.log.0.gz
+    │   ├── messages / messages.0.gz
+    │   ├── notice.log*
+    │   ├── nitro.log*
+    │   └── auth.log*
+    └── nslog/
+        └── newnslog/

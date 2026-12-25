@@ -1,0 +1,26 @@
+# ==============================================================================
+# GENERATED OUTPUT STRUCTURE: Unified WinSCP Case Dossier (<CASE_NUM>_triage/)
+# Created automatically by: nsdeep, nstriage, nsshow, nsmatch -s, and rec
+# Guarantee: ZERO customer files inside the extracted bundles are ever modified.
+# ==============================================================================
+
+/upload/ftp/101999999/
+├── collector_P_10.10.1.10_24Dec2026_12_00/        # Customer ADC Primary bundle (UNTOUCHED)
+├── collector_S_10.10.1.11_24Dec2026_12_00/        # Customer ADC Secondary bundle (UNTOUCHED)
+├── NetScaler_Console_10.10.1.40_14.1_24Dec2026.mps/   # Customer Console bundle (UNTOUCHED)
+├── NetScaler_ADM_Agent_cloud_10.10.1.50_24Dec2026/    # Customer Agent bundle (UNTOUCHED)
+└── 101999999_triage/                              # <--- Download THIS ONE folder over WinSCP!
+    ├── 00_cross_bundle_match.txt                  # Clock/TZ table, ADC vs Console build check & 2-way log match
+    ├── P-10.10.1.10-24Dec2026_12_00/              # Normalized node folder (P-, S-, BLX-, SDX-, Console-, Agent-)
+    │   ├── 01_nstriage_report.txt                 # Phase 1 Silent-Killer Audit + Executive Scorecard
+    │   ├── 02_show_triage.txt                     # Context-aware 'show' output (ANSI-stripped)
+    │   ├── 03_system_inventory.txt                # Exact line-numbered TOC + all overview tools
+    │   ├── 04_recent_logs.txt                     # Exact line-numbered TOC + Chronological Smart-Dedup logs
+    │   ├── 05_config_diff.txt                     # Structural + Full Saved vs Running config diff (ADC/BLX)
+    │   └── 06_session_rec.txt                     # Manual 'rec' session transcript (created when you run 'rec')
+    ├── S-10.10.1.11-24Dec2026_12_00/
+    │   └── 01_ ... 05_ (and 06_ if recorded)
+    ├── Console-10.10.1.40-24Dec2026/
+    │   └── 01_ ... 04_ (and 06_ if recorded)
+    └── Agent-10.10.1.50-24Dec2026/
+        └── 01_ ... 04_ (and 06_ if recorded)

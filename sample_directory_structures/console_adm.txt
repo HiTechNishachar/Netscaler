@@ -1,0 +1,77 @@
+# ==============================================================================
+# SAMPLE DIRECTORY STRUCTURE: NetScaler Console (ADM) -- 3-Sibling Layout
+# Typical Folder Names:
+#   NetScaler_Console_<IP>_<Ver>_<Date>.mps/           <--- Primary bundle (_NS_ROOT)
+#   NetScaler_Console_<IP>_<Ver>_<Date>.provisioning/  <--- Auto-linked (_NS_PROV_ROOT)
+#   NetScaler_Console_<IP>_<Ver>_<Date>.stylebooks/    <--- Auto-linked (_NS_SB_ROOT)
+# Detected By Toolkit : _NS_TYPE="ADM"
+# ==============================================================================
+
+NetScaler_Console_10.10.1.40_14.1_24Dec2026.mps/
+├── etc/
+│   ├── ntp.conf
+│   └── resolv.conf
+├── mps/
+│   └── version.conf                           # Console build version (e.g., 14.1-66.62)
+├── shell/
+│   ├── df-akin.out                            # FreeBSD partitions
+│   ├── disk_usage.txt                         # Top space hogs (DB/log bloat; parsed by mpshealth & nstriage)
+│   ├── top-b.out
+│   ├── ps-aluxwr.out                          # Daemons: postgres, redis, mps_*, nstelemetry, lstream, gunicorn
+│   ├── date.out
+│   ├── netstat-rn.out
+│   └── lmstat.out
+└── var/
+    ├── log/
+    │   ├── messages*
+    │   ├── lstream.log* / nsulfd.log*         # Logstream & ULFD analytics logs
+    │   └── license.log* / ctxslsboc.log*
+    ├── sdc/
+    │   └── log/
+    │       └── sdc.log*
+    └── mps/
+        ├── adm_db_schema_dump.sql             # Primary Console (ADM) detection marker
+        ├── mpsdb/
+        │   ├── managed_device.csv             # Managed fleet count + polled builds (nsmatch & sysinfo)
+        │   ├── ns.csv                         # Polled ADC firmware builds (mpscve stale-inventory proof!)
+        │   ├── mps_agent.csv                  # Registered Agents count
+        │   ├── ha_info.csv                    # Console HA / Cluster state
+        │   └── las_license_*.csv              # Pooled / LAS license tables
+        ├── pg_catalog/                        # PostgreSQL catalog dumps
+        ├── nstelemetry/
+        │   ├── version.conf                   # Telemetry module version
+        │   └── telemetry_execution_token.txt  # Missing/empty = TOKEN MISSING warning in Scorecard
+        ├── system_health/
+        │   ├── db_distribution_mini.txt       # Largest PostgreSQL tables (bloat check in mpsdb)
+        │   ├── disk_speed.txt
+        │   └── disk_status_get.txt
+        └── log/
+            ├── admsysinfo_console.log*        # Console detection marker
+            ├── deployment_info.json           # Deployment mode (parsed by sysinfo)
+            ├── mps_inventory.log*             # ADC NITRO polling (401/403/TLS/timeout; parsed by mpsinv & nsmatch)
+            ├── mps_service.log*               # Core MPS service (Python .1.gz rotation supported!)
+            ├── mps_event.log*                 # Event & trap processing
+            ├── mps_afdecoder.log*             # AppFlow decoder drops (included in 04_recent_logs.txt)
+            ├── mps_afanalytics.log*           # AppFlow analytics drops
+            ├── nstelemetry.log*               # Telemetry upload pipeline (mpstelem)
+            ├── tlmy_forwarder.py.log*         # Telemetry forwarder
+            ├── tlmy_insights_forwarder.py.log*
+            ├── console_tlmy_download.py.log.1.gz   # Python RotatingFileHandler (.1.gz!)
+            ├── service_tlmy_diagnostics.py.log*
+            ├── postgresql-2026-10-05_000000.log.gz # Dated Postgres logs (glob-scanned in 04_recent_logs.txt)
+            ├── pgxl_node_client.py.log*       # PGXL cluster / connection slots
+            ├── pg_ctl.log* / pgsql_cmd.py.log*
+            ├── DbCorruptionCheck.log          # DB corruption scanner
+            ├── db_log_purge.py.log* / redis_handler.py.log*
+            ├── cc_on_prem_las.log*            # On-prem LAS / Cloud Connect
+            ├── cloud_connect_diagnostics.py.log*
+            ├── cve_version_check.log*         # Security Advisory / CVE scan logs (mpscve)
+            ├── cve_upgrade.log.2026-09-27_17-41    # Dated CVE upgrade logs (glob-scanned!)
+            └── mas_hb_monit.py.log*           # Console HA heartbeat monitor
+
+# Linked Sibling Directories (auto-detected when matching *.mps prefix):
+NetScaler_Console_10.10.1.40_14.1_24Dec2026.provisioning/
+└── var/provisioning/log/                      # Scanned by mpsinv & mpslg
+
+NetScaler_Console_10.10.1.40_14.1_24Dec2026.stylebooks/
+└── var/stylebooks/log/                        # Scanned by mpsinv & mpslg
