@@ -1,0 +1,988 @@
+# ====================================================================
+# 00_core.sh - CORE ENGINE, 5-WAY DETECTION, DEDUP, ROUTER & RECORDER
+# ====================================================================
+# Install as: ~/.ns_toolkit/00_core.sh
+
+# Silent capability probe & safe TTY writer (never errors in pipes/non-TTY runs)
+_have() { command -v "$1" >/dev/null 2>&1; }
+_ns_tty() {
+    if [ -t 1 ] || [ -c /dev/tty ]; then
+        { printf '%b\n' "$*" >/dev/tty; } 2>/dev/null || true
+    fi
+}
+
+# --------------------------------------------------------------------
+# 1. GLOBAL BUNDLE & OUTPUT CONTEXT STATE
+# --------------------------------------------------------------------
+_NS_ROOT=""
+_NS_TYPE=""
+_NS_CONF=""
+_NS_SHOWCMDS=""
+_NS_SVM_ROOT=""
+_NS_DOM0_ROOT=""
+_NS_PROV_ROOT=""
+_NS_SB_ROOT=""
+_NS_CASE_DIR=""
+_NS_CASE_NUM=""
+_NS_TRIAGE_BASE=""
+_NS_NODE_DIR=""
+
+# --------------------------------------------------------------------
+# 2. NAVIGATION, UTILITIES & SMART 500-LINE PAGER
+# --------------------------------------------------------------------
+alias ll='ls -lah'
+alias lr='ls -lahR'
+alias llr="find . -print | sed -e 's;[^/]*/;|____;g;s;____|; |;g'"
+alias ..='cd ..'
+alias ...='cd ../..'
+alias csh='nsreload'
+
+cs() {
+    case "$1" in
+        -h|--help|"")
+            echo "Usage: cs <case_number>"
+            echo ""
+            echo "What it does:"
+            echo "  Jumps directly into /upload/ftp/<case_number> on the analysis server."
+            echo ""
+            echo "Example:"
+            echo "  cs 101963844   -> cd /upload/ftp/101963844"
+            return 0
+            ;;
+    esac
+    cd "/upload/ftp/$1" 2>/dev/null || echo "[ERROR] Case folder not found: /upload/ftp/$1"
+}
+
+ff() {
+    case "$1" in
+        -h|--help|"")
+            echo "Usage: ff <filename_pattern>"
+            echo ""
+            echo "What it does:"
+            echo "  Case-insensitive recursive filename search from the current directory."
+            echo "  Output auto-pages in 'less' only if it exceeds 500 lines."
+            echo ""
+            echo "Examples:"
+            echo "  ff laslicinfo      -> Find any file containing 'laslicinfo' in its name"
+            echo "  ff '*.csv'         -> Find all CSV dumps under current directory"
+            return 0
+            ;;
+    esac
+    find . -type f -iname "*$1*" 2>/dev/null | _nspage
+}
+
+ft() {
+    case "$1" in
+        -h|--help|"")
+            echo "Usage: ft <search_text>"
+            echo ""
+            echo "What it does:"
+            echo "  Binary-safe, case-insensitive recursive text search (grep -iIHrn) from '.'."
+            echo "  Safely handles patterns starting with '-' using '--'."
+            echo ""
+            echo "Examples:"
+            echo "  ft 10.10.1.50          -> Find all occurrences of an IP across extracted files"
+            echo "  ft 'errorcode: 2138'   -> Find exact NITRO/MPS error strings"
+            return 0
+            ;;
+    esac
+    grep -iIHrn --color=always -- "$1" . 2>/dev/null | _nspage
+}
+
+# JSON pretty-printer (requires jq)
+if _have jq; then
+    alias jsonv='jq -C .'
+    json() {
+        case "$1" in
+            -h|--help|"")
+                echo "Usage: json <file.json>"
+                echo ""
+                echo "What it does:"
+                echo "  Color-formats a JSON file (e.g., .laslicinfo or deployment_info.json) via jq."
+                return 0
+                ;;
+        esac
+        jq -C . "$@" | _nspage
+    }
+fi
+
+# Completion bell & status notifier (Usage: longcmd; alert)
+alert() {
+    local rc=$?
+    case "$1" in
+        -h|--help)
+            echo "Usage: <long_command>; alert"
+            echo ""
+            echo "What it does:"
+            echo "  Rings the terminal bell and prints green [DONE] or red [FAIL <rc>] with the"
+            echo "  last command executed. Also called automatically when nstriage/nsdeep finish."
+            return 0
+            ;;
+    esac
+    if [ "$rc" -eq 0 ]; then
+        printf '\a\033[32m[DONE]\033[0m %s\n' "$(history 1 | sed 's/^ *[0-9]* *//')"
+    else
+        printf '\a\033[31m[FAIL %s]\033[0m %s\n' "$rc" "$(history 1 | sed 's/^ *[0-9]* *//')"
+    fi
+    return $rc
+}
+
+# Smart 500-line pager: prints directly if <= 500 lines OR if 'rec' is active; opens less only if > 500 lines
+_nspage() {
+    if [ "${_NS_REC_ACTIVE:-0}" = "1" ]; then
+        local first_line
+        if IFS= read -r first_line; then
+            printf '%s\n' "$first_line"
+            cat
+        else
+            echo " -> None found."
+        fi
+        return 0
+    fi
+
+    local lines=()
+    local line
+    local count=0
+    while IFS= read -r line; do
+        lines+=("$line")
+        count=$((count + 1))
+        if [ "$count" -gt 500 ]; then
+            {
+                printf '%s\n' "${lines[@]}"
+                cat
+            } | less -SR
+            return 0
+        fi
+    done
+    if [ "$count" -eq 0 ]; then
+        echo " -> None found."
+    else
+        printf '%s\n' "${lines[@]}"
+    fi
+}
+
+# --------------------------------------------------------------------
+# 3. 5-WAY BUNDLE AUTO-DETECTION ENGINE (SDX -> AGENT -> ADM -> BLX -> ADC)
+# --------------------------------------------------------------------
+_ns_has_glob() {
+    local pattern="$1"
+    local f
+    for f in $pattern; do
+        [ -e "$f" ] && return 0
+    done
+    return 1
+}
+
+_ns_detect_type() {
+    local d="$1"
+    [ -d "$d" ] || { echo ""; return 0; }
+
+    # 1. SDX (Checked FIRST so SVM/Dom0 never misclassify as ADM, BLX, or ADC)
+    if _ns_has_glob "$d/bug-report-*" || _ns_has_glob "$d/SDX/Management_Service_*" || [ -f "$d/var/mps/log/initsvm.log" ] || [ -f "$d/var/mps/log/installsvm.log" ] || [ -f "$d/var/mps/mpsdb/xen.csv" ] || [ -f "$d/etc/sdx-inventory" ] || [ -f "$d/etc/xensource-inventory" ]; then
+        echo "SDX"
+        return 0
+    fi
+
+    # 2. Console Agent (ADM_AGENT) -- checked BEFORE Console (both share mps/version.conf)
+    if [ -f "$d/mpsconfig/.lmp/agent" ] || _ns_has_glob "$d/var/mps/log/mps_cloudagent.log*" || _ns_has_glob "$d/var/mps/log/agent_self_healing.log*" || _ns_has_glob "$d/var/mps/log/register_agent_cloud.py.log*"; then
+        echo "ADM_AGENT"
+        return 0
+    fi
+
+    # 3. Console (ADM) -- verified Console DB schema or admsysinfo_console
+    if [ -f "$d/var/mps/adm_db_schema_dump.sql" ] || _ns_has_glob "$d/var/mps/log/admsysinfo_console.log*"; then
+        echo "ADM"
+        return 0
+    fi
+
+    # Minimal MPS fallback (when adm_db_schema_dump.sql is absent): distinguish Agent vs Console by mpsdb CSVs
+    if [ -d "$d/var/mps" ] || [ -f "$d/mps/version.conf" ]; then
+        if [ -d "$d/var/mps/mpsdb" ] && _ns_has_glob "$d/var/mps/mpsdb/*.csv"; then
+            echo "ADM"
+        else
+            echo "ADM_AGENT"
+        fi
+        return 0
+    fi
+
+    # 4. BLX (Linux NetScaler) -- explicit BLX markers only (never loose Linux uname)
+    if [ -f "$d/etc/blx/blx.conf" ] || [ -f "$d/root/.blx/blx-mode" ] || [ -f "$d/var/log/blx-boot.log" ]; then
+        echo "BLX"
+        return 0
+    fi
+
+    # 5. ADC (VPX / VPX-on-SDX / MPX)
+    if [ -f "$d/nsconfig/ns.conf" ] || [ -d "$d/var/nslog" ]; then
+        echo "ADC"
+        return 0
+    fi
+
+    echo ""
+    return 0
+}
+
+# Discover bundles cleanly 1-2 levels under a directory (used by _ns_ctx, nsdeep, nsmatch)
+# Output format per line: "<TYPE>|<ABS_PATH>"
+_ns_discover_bundles() {
+    local base="${1:-$PWD}"
+    [ -d "$base" ] || return 1
+
+    local raw_dirs=()
+    local sub
+    while IFS= read -r sub; do
+        [ -z "$sub" ] && continue
+        local bname="${sub##*/}"
+        case "$bname" in
+            *_triage|triage_output|bigfoot_analysis|conFetch|offline_analysis|*.provisioning|*.stylebooks|var|etc|shell|nsconfig|flash|netscaler|mps|mpsconfig|nodes|root|usr|boot|dev|opt|proc|run|sys)
+                continue
+                ;;
+        esac
+        case "$sub" in
+            *"_triage/"*|*"/triage_output/"*|*"/bigfoot_analysis/"*|*"/conFetch/"*|*"/offline_analysis/"*)
+                continue
+                ;;
+        esac
+        raw_dirs+=("$sub")
+    done < <(find "$base" -mindepth 1 -maxdepth 2 -type d 2>/dev/null | sort)
+
+    local found_roots=()
+    local d t parent_already r
+    for d in "${raw_dirs[@]}"; do
+        parent_already=0
+        for r in "${found_roots[@]}"; do
+            case "$d/" in
+                "$r/"*) parent_already=1; break ;;
+            esac
+        done
+        [ "$parent_already" -eq 1 ] && continue
+
+        t=$(_ns_detect_type "$d")
+        if [ -n "$t" ]; then
+            found_roots+=("$d")
+            printf '%s|%s\n' "$t" "$d"
+        fi
+    done
+}
+
+# Populate auxiliary pointers (SDX SVM/Dom0, Console 3-sibling links, ns.conf, showcmds, case triage dir)
+_ns_populate_ctx_details() {
+    _NS_CONF=""
+    _NS_SHOWCMDS=""
+    _NS_SVM_ROOT=""
+    _NS_DOM0_ROOT=""
+    _NS_PROV_ROOT=""
+    _NS_SB_ROOT=""
+
+    if [ "$_NS_TYPE" = "SDX" ]; then
+        local p1 p2
+        p1=$(dirname "$_NS_ROOT")
+        p2=$(dirname "$p1")
+        if [ "$p1" != "/" ] && [ "$(_ns_detect_type "$p1")" = "SDX" ]; then
+            _NS_ROOT="$p1"
+        elif [ "$p2" != "/" ] && [ "$(_ns_detect_type "$p2")" = "SDX" ]; then
+            _NS_ROOT="$p2"
+        fi
+
+        _NS_SVM_ROOT=$(find "$_NS_ROOT" -maxdepth 2 -type d -name "Management_Service_*" 2>/dev/null | head -n 1)
+        if [ -z "$_NS_SVM_ROOT" ] && { [ -f "$_NS_ROOT/var/mps/log/initsvm.log" ] || [ -f "$_NS_ROOT/var/mps/mpsdb/xen.csv" ]; }; then
+            _NS_SVM_ROOT="$_NS_ROOT"
+        fi
+        _NS_DOM0_ROOT=$(find "$_NS_ROOT" -maxdepth 2 -type d -name "bug-report-*" 2>/dev/null | head -n 1)
+        if [ -z "$_NS_DOM0_ROOT" ] && { [ -f "$_NS_ROOT/etc/sdx-inventory" ] || [ -f "$_NS_ROOT/etc/xensource-inventory" ]; }; then
+            _NS_DOM0_ROOT="$_NS_ROOT"
+        fi
+    elif [ "$_NS_TYPE" = "ADM" ]; then
+        case "$_NS_ROOT" in
+            *.mps)
+                local prefix="${_NS_ROOT%.mps}"
+                [ -d "${prefix}.provisioning" ] && _NS_PROV_ROOT="${prefix}.provisioning"
+                [ -d "${prefix}.stylebooks" ]   && _NS_SB_ROOT="${prefix}.stylebooks"
+                ;;
+        esac
+    fi
+
+    if [ "$_NS_TYPE" = "ADC" ] || [ "$_NS_TYPE" = "BLX" ]; then
+        _NS_CONF=$(find "$_NS_ROOT" -maxdepth 3 -type f -path "*/nsconfig/ns.conf" 2>/dev/null | head -n 1)
+        _NS_SHOWCMDS=$(find "$_NS_ROOT" -maxdepth 3 -type f \( -name "showcmds.txt" -o -name "nsout" \) 2>/dev/null | head -n 1)
+    fi
+
+    _ns_case_triage_dir >/dev/null 2>&1
+}
+
+_ns_ctx() {
+    local force="${1:-0}"
+
+    if [ "$force" != "1" ] && [ -n "$_NS_ROOT" ] && [ -d "$_NS_ROOT" ]; then
+        case "$PWD/" in
+            "$_NS_ROOT/"*) return 0 ;;
+        esac
+    fi
+
+    _NS_ROOT=""
+    _NS_TYPE=""
+    _NS_CONF=""
+    _NS_SHOWCMDS=""
+    _NS_SVM_ROOT=""
+    _NS_DOM0_ROOT=""
+    _NS_PROV_ROOT=""
+    _NS_SB_ROOT=""
+    _NS_CASE_DIR=""
+    _NS_CASE_NUM=""
+    _NS_TRIAGE_BASE=""
+    _NS_NODE_DIR=""
+
+    # 1. Upward walk from PWD
+    local dir="$PWD"
+    while [ -n "$dir" ] && [ "$dir" != "/" ]; do
+        local t
+        t=$(_ns_detect_type "$dir")
+        if [ -n "$t" ]; then
+            _NS_ROOT="$dir"
+            _NS_TYPE="$t"
+            break
+        fi
+        dir=$(dirname "$dir")
+    done
+
+    # 2. Downward peek (if sitting in case root or Console wrapper dir)
+    if [ -z "$_NS_ROOT" ]; then
+        _ns_tty "\e[90m[*] Scanning for extracted bundles in $PWD...\e[0m"
+        local candidates=()
+        local ctypes=()
+        local ctype cpath
+        while IFS='|' read -r ctype cpath; do
+            [ -z "$cpath" ] && continue
+            ctypes+=("$ctype")
+            candidates+=("$cpath")
+        done < <(_ns_discover_bundles "$PWD")
+
+        if [ ${#candidates[@]} -eq 1 ]; then
+            _NS_ROOT="${candidates[0]}"
+            _NS_TYPE="${ctypes[0]}"
+            _ns_tty "\e[36m[*] Auto-detected bundle: $(basename "$_NS_ROOT") [$_NS_TYPE]\e[0m"
+            cd "$_NS_ROOT" 2>/dev/null || true
+        elif [ ${#candidates[@]} -gt 1 ]; then
+            _ns_tty "\n\e[1;33m[!] Not inside a bundle. Found ${#candidates[@]} bundles here:\e[0m"
+            local idx
+            for idx in "${!candidates[@]}"; do
+                local rel="${candidates[$idx]#$PWD/}"
+                _ns_tty "$(printf '  [%d] %-52s [%s]' "$((idx + 1))" "$rel" "${ctypes[$idx]}")"
+            done
+            local pick=""
+            if [ -t 0 ] && [ -r /dev/tty ]; then
+                read -r -p "Select bundle number to enter & run (or 'q' to cancel): " pick </dev/tty 2>/dev/null || pick=""
+            fi
+            if [[ "$pick" =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le "${#candidates[@]}" ]; then
+                _NS_ROOT="${candidates[$((pick - 1))]}"
+                _NS_TYPE="${ctypes[$((pick - 1))]}"
+                cd "$_NS_ROOT" 2>/dev/null || true
+            else
+                _ns_tty "Cancelled."
+                return 1
+            fi
+        else
+            local archives
+            archives=$(find "$PWD" -maxdepth 1 -type f \( -iname "*.tgz" -o -iname "*.tar.gz" -o -iname "*.tar.bz2" -o -iname "*.zip" -o -iname "*.tar" \) 2>/dev/null)
+            if [ -n "$archives" ]; then
+                _ns_tty "\e[33m[!] No extracted bundle found here, but unextracted archive(s) exist:\e[0m"
+                _ns_tty "$(echo "$archives" | sed 's/^/  - /')"
+                _ns_tty "    Extract one first (e.g., tar -xzvf <file>)"
+            else
+                _ns_tty "\e[31m[!] No NetScaler bundle detected in or above: $PWD\e[0m"
+            fi
+            return 1
+        fi
+    fi
+
+    _ns_populate_ctx_details
+    return 0
+}
+
+# --------------------------------------------------------------------
+# 4. UNIFIED WINSCP-READY CASE TRIAGE FOLDER ROUTER
+# --------------------------------------------------------------------
+_ns_case_triage_dir() {
+    local do_mkdir=0
+    [ "$1" = "--mkdir" ] && do_mkdir=1
+
+    local root="${_NS_ROOT:-$PWD}"
+    local btype="${_NS_TYPE:-}"
+    local bname
+    bname=$(basename "$root")
+
+    # 1. Extract numeric case number from path (e.g., /upload/ftp/101963844/...)
+    local case_dir="" case_num=""
+    local cur="$root"
+    while [ -n "$cur" ] && [ "$cur" != "/" ]; do
+        local seg="${cur##*/}"
+        if [[ "$seg" =~ ^[0-9]{6,12}$ ]]; then
+            case_num="$seg"
+            case_dir="$cur"
+            break
+        fi
+        cur=$(dirname "$cur")
+    done
+
+    if [ -z "$case_num" ]; then
+        case_dir=$(dirname "$root")
+        case_num=$(echo "$bname" | sed 's/[^A-Za-z0-9._-]/_/g')
+    fi
+
+    # 2. Determine normalized role prefix (P-, S-, BLX-, SDX-, Console-, Agent-)
+    local role="ADC"
+    case "$btype" in
+        SDX)       role="SDX" ;;
+        ADM_AGENT) role="Agent" ;;
+        ADM)       role="Console" ;;
+        BLX)       role="BLX" ;;
+        ADC)
+            case "$bname" in
+                *_P_*|collector_P_*) role="P" ;;
+                *_S_*|collector_S_*) role="S" ;;
+                *)
+                    if [ -n "$_NS_SHOWCMDS" ] && grep -qiE "Master State:[[:space:]]*Primary" "$_NS_SHOWCMDS" 2>/dev/null; then
+                        role="P"
+                    elif [ -n "$_NS_SHOWCMDS" ] && grep -qiE "Master State:[[:space:]]*Secondary" "$_NS_SHOWCMDS" 2>/dev/null; then
+                        role="S"
+                    else
+                        role="ADC"
+                    fi
+                    ;;
+            esac
+            ;;
+        *) role="Node" ;;
+    esac
+
+    # 3. Extract IP & DateTime token cleanly from bundle folder name
+    local ip_tok="" dt_tok=""
+    ip_tok=$(echo "$bname" | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n 1)
+    if [ -z "$ip_tok" ] && [ -n "$_NS_CONF" ] && [ -r "$_NS_CONF" ]; then
+        ip_tok=$(awk '/^set ns config / { for(i=1;i<=NF;i++) if($i=="-IPAddress") { print $(i+1); exit } }' "$_NS_CONF" 2>/dev/null)
+    fi
+    [ -z "$ip_tok" ] && ip_tok="noIP"
+
+    dt_tok=$(echo "$bname" | grep -oE '[0-9]{1,2}[A-Za-z]{3}[0-9]{4}(_[0-9]{2}_[0-9]{2}(_[0-9]{2})?)?' | head -n 1)
+    if [ -z "$dt_tok" ]; then
+        dt_tok=$(echo "$bname" | grep -oE '[0-9]{8}(_?[0-9]{4,6})?' | head -n 1)
+    fi
+    [ -z "$dt_tok" ] && dt_tok=$(echo "$bname" | sed 's/[^A-Za-z0-9._-]/_/g' | cut -c1-24)
+
+    local node_tag="${role}-${ip_tok}-${dt_tok}"
+    node_tag=$(echo "$node_tag" | sed 's/[^A-Za-z0-9._-]/_/g')
+
+    _NS_CASE_DIR="$case_dir"
+    _NS_CASE_NUM="$case_num"
+    _NS_TRIAGE_BASE="$case_dir/${case_num}_triage"
+    _NS_NODE_DIR="$_NS_TRIAGE_BASE/$node_tag"
+
+    if [ "$do_mkdir" -eq 1 ]; then
+        if ! mkdir -p "$_NS_NODE_DIR" 2>/dev/null; then
+            _NS_TRIAGE_BASE="$root/triage_output"
+            _NS_NODE_DIR="$_NS_TRIAGE_BASE"
+            mkdir -p "$_NS_NODE_DIR" 2>/dev/null || _NS_NODE_DIR="$root"
+        fi
+    fi
+
+    echo "$_NS_NODE_DIR"
+}
+
+nsctx() {
+    case "$1" in
+        -h|--help)
+            echo "Usage: nsctx [-r|--reset]"
+            echo ""
+            echo "What it does:"
+            echo "  Displays the currently detected & cached NetScaler bundle context, including:"
+            echo "    - Bundle Root & Type (SDX / ADM_AGENT / ADM / BLX / ADC)"
+            echo "    - Sub-roots (SDX SVM + Dom0, or Console .provisioning + .stylebooks siblings)"
+            echo "    - Key files (ns.conf, showcmds.txt) and WinSCP triage output folder path"
+            echo ""
+            echo "Options:"
+            echo "  -r, --reset   Clear the cached context and force fresh auto-detection from PWD."
+            echo ""
+            echo "Examples:"
+            echo "  nsctx         -> Verify which bundle & output path are currently active"
+            echo "  nsctx -r      -> Force re-detection after extracting a new bundle"
+            return 0
+            ;;
+        -r|--reset)
+            _NS_ROOT="" _NS_TYPE="" _NS_CONF="" _NS_SHOWCMDS="" _NS_SVM_ROOT="" _NS_DOM0_ROOT="" _NS_PROV_ROOT="" _NS_SB_ROOT=""
+            echo "[*] Bundle context cache cleared."
+            _ns_ctx 1 || return 1
+            ;;
+        *)
+            _ns_ctx || return 1
+            ;;
+    esac
+
+    echo -e "\n\e[1m=== [ACTIVE BUNDLE CONTEXT] ===\e[0m"
+    echo "  [Root]          : $_NS_ROOT"
+    echo "  [Type]          : $_NS_TYPE"
+    [ -n "$_NS_SVM_ROOT" ]  && echo "  [SDX SVM Root]  : $_NS_SVM_ROOT"
+    [ -n "$_NS_DOM0_ROOT" ] && echo "  [SDX Dom0 Root] : $_NS_DOM0_ROOT"
+    [ -n "$_NS_PROV_ROOT" ] && echo "  [Provisioning]  : $_NS_PROV_ROOT"
+    [ -n "$_NS_SB_ROOT" ]   && echo "  [StyleBooks]    : $_NS_SB_ROOT"
+    [ -n "$_NS_CONF" ]      && echo "  [ns.conf]       : $_NS_CONF"
+    [ -n "$_NS_SHOWCMDS" ]  && echo "  [showcmds]      : $_NS_SHOWCMDS"
+    echo "  [Case Output]   : $_NS_NODE_DIR"
+    echo ""
+}
+
+nsroot() {
+    case "$1" in
+        -h|--help)
+            echo "Usage: nsroot"
+            echo ""
+            echo "What it does:"
+            echo "  Jumps (cd) immediately back to the active bundle root from anywhere deep"
+            echo "  inside var/log, nsconfig, or SDX subdirectories."
+            return 0
+            ;;
+    esac
+    _ns_ctx || return 1
+    cd "$_NS_ROOT" && pwd
+}
+
+# --------------------------------------------------------------------
+# 5. 3-TIER APPLIANCE CLOCK & TIMEZONE RESOLVER (_ns_get_tz)
+# --------------------------------------------------------------------
+# Usage: _ns_get_tz [bundle_root]
+# Uses strictly portable awk regexes (zero {m,n} intervals for FreeBSD/mawk safety)
+_ns_get_tz() {
+    local target="${1:-$_NS_ROOT}"
+    if [ -z "$target" ]; then echo "Unknown (no bundle root)"; return 1; fi
+
+    local search_root="$target"
+    if [ "$target" = "$_NS_ROOT" ] && [ -n "$_NS_SVM_ROOT" ]; then
+        search_root="$_NS_SVM_ROOT"
+    fi
+
+    local tz_str="" tz_src=""
+
+    # Tier 1: shell/date.out
+    local date_f
+    date_f=$(find "$search_root" -maxdepth 3 -type f -name "date.out" 2>/dev/null | head -n 1)
+    if [ -n "$date_f" ] && [ -s "$date_f" ]; then
+        tz_str=$(head -n 1 "$date_f" 2>/dev/null | tr -d '\r' | xargs)
+        tz_src="shell/date.out"
+    fi
+
+    # Tier 2: showtech_info.out or showcmds.txt
+    if [ -z "$tz_str" ]; then
+        local st_f
+        st_f=$(find "$search_root" -maxdepth 3 -type f -name "showtech_info.out" 2>/dev/null | head -n 1)
+        if [ -n "$st_f" ] && [ -s "$st_f" ]; then
+            tz_str=$(grep -iE 'time|date|UTC|GMT' "$st_f" 2>/dev/null | head -n 1 | tr -d '\r' | xargs)
+            [ -n "$tz_str" ] && tz_src="showtech_info.out"
+        fi
+    fi
+    if [ -z "$tz_str" ] && [ -n "$_NS_SHOWCMDS" ] && [ -r "$_NS_SHOWCMDS" ]; then
+        tz_str=$(grep -iE '(Local|Current) time:|System Time:' "$_NS_SHOWCMDS" 2>/dev/null | head -n 1 | tr -d '\r' | xargs)
+        [ -n "$tz_str" ] && tz_src="showcmds.txt"
+    fi
+
+    # Tier 3: Infer local-vs-GMT offset from var/log/ns.log
+    if [ -z "$tz_str" ] && [ -r "$search_root/var/log/ns.log" ]; then
+        local inferred
+        inferred=$(awk '
+            /[0-9][0-9]\/[0-9][0-9]\/[0-9][0-9][0-9][0-9]:[0-9][0-9]:[0-9][0-9]:[0-9][0-9] GMT/ {
+                split($3, l, ":")
+                lmin = l[1]*60 + l[2]
+                for (i=4; i<=NF; i++) {
+                    if ($i ~ /^[0-9][0-9]\/[0-9][0-9]\/[0-9][0-9][0-9][0-9]:[0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/ && $(i+1) == "GMT") {
+                        split($i, dt, ":")
+                        gmin = dt[2]*60 + dt[3]
+                        diff = lmin - gmin
+                        if (diff > 720) diff -= 1440
+                        if (diff < -720) diff += 1440
+                        sign = (diff >= 0) ? "+" : "-"
+                        if (diff < 0) diff = -diff
+                        hh = int(diff / 60)
+                        mm = diff % 60
+                        printf "Local %s %s %s vs %s GMT (Inferred UTC%s%02d:%02d)", $1, $2, $3, $i, sign, hh, mm
+                        exit
+                    }
+                }
+            }
+        ' "$search_root/var/log/ns.log" 2>/dev/null)
+        if [ -n "$inferred" ]; then
+            tz_str="$inferred"
+            tz_src="ns.log local-vs-GMT"
+        fi
+    fi
+
+    # Fallback: last timestamp from messages/ns.log/mps_cloudagent.log
+    if [ -z "$tz_str" ]; then
+        local any_log
+        for any_log in "$search_root/var/mps/log/mps_cloudagent.log" "$search_root/var/log/messages" "$search_root/var/log/ns.log"; do
+            if [ -s "$any_log" ]; then
+                tz_str=$(tail -n 1 "$any_log" 2>/dev/null | cut -c1-24 | tr -d '\r')
+                tz_src="tail $(basename "$any_log")"
+                break
+            fi
+        done
+    fi
+
+    # Append NTP/Chrony server summary if configured
+    local ntp_hint=""
+    local ntp_f=""
+    for ntp_f in "$search_root/nsconfig/ntp.conf" "$search_root/etc/ntp.conf" "$search_root/etc/chrony.conf"; do
+        if [ -r "$ntp_f" ]; then
+            local srvs
+            srvs=$(awk '/^[[:space:]]*(server|pool)[[:space:]]+/ {print $2}' "$ntp_f" 2>/dev/null | head -n 2 | tr '\n' ',' | sed 's/,$//')
+            if [ -n "$srvs" ]; then
+                ntp_hint=" | NTP: $srvs"
+                break
+            fi
+        fi
+    done
+
+    if [ -n "$tz_str" ]; then
+        echo "$tz_str [$tz_src]$ntp_hint"
+    else
+        echo "Timezone unavailable$ntp_hint"
+    fi
+}
+
+# --------------------------------------------------------------------
+# 6. NEWEST-FIRST ROTATED LOG WALKER (_ns_list_rotated_logs)
+# --------------------------------------------------------------------
+_ns_list_rotated_logs() {
+    local dir="$1"
+    local base="$2"
+    local max_rot="${3:-5}"
+    [ -d "$dir" ] || return 0
+
+    [ -f "$dir/$base" ] && printf '%s\n' "$dir/$base"
+
+    local n=0
+    while [ "$n" -lt "$max_rot" ]; do
+        [ -f "$dir/$base.$n" ]    && printf '%s\n' "$dir/$base.$n"
+        [ -f "$dir/$base.$n.gz" ] && printf '%s\n' "$dir/$base.$n.gz"
+        n=$((n + 1))
+    done
+}
+
+# --------------------------------------------------------------------
+# 7. IN-MEMORY SMART LOG DEDUPLICATOR (_ns_smart_dedup)
+# --------------------------------------------------------------------
+# Portable awk (zero {m,n} interval expressions -> 100% FreeBSD awk & mawk safe)
+_ns_smart_dedup() {
+    local max_raw="${1:-50000}"
+    local max_out="${2:-1000}"
+
+    awk -v max_raw="$max_raw" -v max_out="$max_out" '
+    function extract_ts(s) {
+        if (match(s, /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {
+            return substr(s, RSTART, RLENGTH)
+        }
+        if (match(s, /(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[ ]+[0-9]+[ ]+[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {
+            return substr(s, RSTART, RLENGTH)
+        }
+        return "N/A"
+    }
+    function normalize(s) {
+        # Strip zgrep path/file:lineno: prefix ONLY when it looks like a real path/log file
+        sub(/^[^ ]*\/[^ :]+:[0-9]+:/, "", s)
+        sub(/^[^ ]*\.(log|out|txt|conf)(\.[0-9]+)?(\.gz)?:[0-9]+:/, "", s)
+        # Mask ISO-8601 timestamps (with optional fractional seconds and Z)
+        gsub(/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]([.,][0-9]+)?Z?/, "<TS>", s)
+        # Mask ADC embedded GMT timestamps
+        gsub(/[0-9][0-9]\/[0-9][0-9]\/[0-9][0-9][0-9][0-9]:[0-9][0-9]:[0-9][0-9]:[0-9][0-9][ ]+GMT/, "<GMT>", s)
+        # Mask syslog timestamps
+        gsub(/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[ ]+[0-9]+[ ]+[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/, "<TS>", s)
+        # Mask Agent OpenTelemetry trace-id & span-id
+        gsub(/trace-id=[0-9a-fA-F]+/, "trace-id=<HEX>", s)
+        gsub(/span-id=[0-9a-fA-F]+/, "span-id=<HEX>", s)
+        # Mask UUIDs (8-4-4-4-12 hex)
+        gsub(/[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]/, "<UUID>", s)
+        # Mask IPv4 with optional :port
+        gsub(/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(:[0-9]+)?/, "<IP>", s)
+        # Mask cookies / session tokens
+        gsub(/(NSC_|JSESSIONID=|session_id=|sessionid=|token=)[A-Za-z0-9._-]+/, "<TOKEN>", s)
+        # Mask bracketed PIDs & worker numbers
+        gsub(/\[[0-9]+\]/, "[<PID>]", s)
+        # Mask long numeric IDs (5+ digits)
+        gsub(/[0-9][0-9][0-9][0-9][0-9]+/, "<NUM>", s)
+        # Collapse whitespace
+        gsub(/[ \t]+/, " ", s)
+        sub(/^ /, "", s)
+        if (length(s) > 180) s = substr(s, 1, 180) "..."
+        return s
+    }
+    {
+        raw_total++
+        if (raw_total > max_raw) {
+            hit_ceiling = 1
+            exit
+        }
+        gsub(/\r/, "")
+        ts = extract_ts($0)
+        sig = normalize($0)
+
+        if (!(sig in cnt)) {
+            uniq_n++
+            sigs[uniq_n] = sig
+            first_ts[sig] = ts
+            sample[sig] = $0
+            cnt[sig] = 0
+            tail_pos[sig] = 0
+        }
+        cnt[sig]++
+        last_ts[sig] = ts
+        c = cnt[sig]
+
+        if (c <= 10) {
+            head_line[sig, c] = $0
+            head_ord[sig, c] = raw_total
+        } else {
+            slot = ((c - 11) % 10) + 1
+            tail_line[sig, slot] = $0
+            tail_ord[sig, slot] = raw_total
+            tail_pos[sig] = slot
+        }
+    }
+    END {
+        if (raw_total == 0) {
+            print " -> None found."
+            exit
+        }
+
+        scanned = hit_ceiling ? max_raw : raw_total
+        printf "[EVENT SCORECARD] Scanned: %d raw matches | Unique Patterns: %d", scanned, uniq_n
+        if (hit_ceiling) printf " [CEILING HIT: stopped at %d matches]", max_raw
+        printf "\n"
+        print "--------------------------------------------------------------------------------"
+
+        for (i = 1; i <= uniq_n; i++) order[i] = i
+        for (i = 1; i <= uniq_n; i++) {
+            best = i
+            for (j = i + 1; j <= uniq_n; j++) {
+                if (cnt[sigs[order[j]]] > cnt[sigs[order[best]]]) best = j
+            }
+            if (best != i) {
+                tmp = order[i]; order[i] = order[best]; order[best] = tmp
+            }
+        }
+
+        show_sc = (uniq_n > 40) ? 40 : uniq_n
+        for (i = 1; i <= show_sc; i++) {
+            s = sigs[order[i]]
+            printf "  [%6d hits] (%s -> %s)\n", cnt[s], first_ts[s], last_ts[s]
+            printf "               Pattern : %s\n", s
+            samp = sample[s]
+            if (length(samp) > 240) samp = substr(samp, 1, 240) "..."
+            printf "               Sample  : %s\n", samp
+        }
+        if (uniq_n > 40) {
+            printf "  ... (%d additional low-frequency unique patterns omitted from scorecard)\n", uniq_n - 40
+        }
+
+        print ""
+        printf "[SMART-CAPPED TIMELINE] (First 10 + Last 10 per repeating pattern | 100%% rare | Cap: %d lines)\n", max_out
+        print "--------------------------------------------------------------------------------"
+
+        for (i = 1; i <= uniq_n; i++) {
+            s = sigs[i]
+            c = cnt[s]
+            hmax = (c < 10) ? c : 10
+            for (k = 1; k <= hmax; k++) {
+                idx = head_ord[s, k]
+                kept[idx] = head_line[s, k]
+                kept_n++
+                kept_idx[kept_n] = idx
+            }
+            if (c > 10) {
+                tcount = (c - 10 < 10) ? (c - 10) : 10
+                omitted = c - 10 - tcount
+                if (c - 10 <= 10) {
+                    start_slot = 1
+                } else {
+                    start_slot = (tail_pos[s] % 10) + 1
+                }
+                for (k = 0; k < tcount; k++) {
+                    sl = ((start_slot - 1 + k) % 10) + 1
+                    idx = tail_ord[s, sl]
+                    if (k == 0 && omitted > 0) {
+                        omit_before[idx] = omitted
+                    }
+                    kept[idx] = tail_line[s, sl]
+                    kept_n++
+                    kept_idx[kept_n] = idx
+                }
+            }
+        }
+
+        gap = int(kept_n / 2)
+        while (gap > 0) {
+            for (i = gap + 1; i <= kept_n; i++) {
+                v = kept_idx[i]
+                j = i
+                while (j > gap && kept_idx[j - gap] > v) {
+                    kept_idx[j] = kept_idx[j - gap]
+                    j -= gap
+                }
+                kept_idx[j] = v
+            }
+            gap = int(gap / 2)
+        }
+
+        printed = 0
+        for (i = 1; i <= kept_n; i++) {
+            if (printed >= max_out) {
+                printf "... [TIMELINE CAP REACHED: %d lines shown; %d additional kept lines truncated]\n", max_out, kept_n - i + 1
+                break
+            }
+            idx = kept_idx[i]
+            if (idx in omit_before) {
+                printf "  ... [omitted %d repeated occurrence(s) of matching pattern] ...\n", omit_before[idx]
+            }
+            print kept[idx]
+            printed++
+        }
+    }
+    '
+}
+
+# --------------------------------------------------------------------
+# 8. SESSION RECORDER ('rec') -- BSD SED SAFE + WINSCP ROUTED
+# --------------------------------------------------------------------
+_ns_rec_watchdog() {
+    [ "${_NS_REC_ACTIVE:-0}" = "1" ] || return 0
+    local now
+    now=$(date +%s)
+
+    if [ -n "${_NS_REC_LAST_TS:-}" ] && [ $((now - _NS_REC_LAST_TS)) -ge 7200 ]; then
+        _ns_tty "\n\e[33m[REC] Auto-stopping: no commands run for 2 hours.\e[0m"
+        exit 0
+    fi
+
+    if [ -n "${_NS_REC_ROOT:-}" ]; then
+        case "$PWD/" in
+            "$_NS_REC_ROOT/"*) ;;
+            *)
+                _ns_tty "\n\e[33m[REC] Auto-stopping: switched outside recorded folder ($_NS_REC_ROOT).\e[0m"
+                exit 0
+                ;;
+        esac
+    fi
+
+    export _NS_REC_LAST_TS="$now"
+}
+
+case ";${PROMPT_COMMAND:-};" in
+    *"_ns_rec_watchdog"*) ;;
+    *) PROMPT_COMMAND="history -a; _ns_rec_watchdog${PROMPT_COMMAND:+; $PROMPT_COMMAND}" ;;
+esac
+
+rec() {
+    case "$1" in
+        -h|--help)
+            echo "Usage: rec [stop | status]"
+            echo ""
+            echo "What it does:"
+            echo "  Records every command you type and its clean plain-text output (ANSI colors &"
+            echo "  terminal title codes stripped safely for FreeBSD) into 06_session_rec.txt."
+            echo ""
+            echo "Where logs are saved:"
+            echo "  - Inside a bundle : <CASE_NUM>_triage/<Node>/06_session_rec.txt (WinSCP-ready)"
+            echo "  - Outside a bundle: ./06_session_rec.txt"
+            echo ""
+            echo "Safety & Automation:"
+            echo "  - Disables the 500-line pager so full output is captured cleanly."
+            echo "  - Appends with a timestamp divider if 06_session_rec.txt already exists."
+            echo "  - Auto-stops if idle for 2 hours or if you cd/cs outside the recorded root."
+            echo ""
+            echo "Subcommands:"
+            echo "  rec          -> Start recording session"
+            echo "  rec status   -> Show active recording target & log file"
+            echo "  rec stop     -> Stop recording (equivalent to typing 'exit')"
+            return 0
+            ;;
+        status)
+            if [ "${_NS_REC_ACTIVE:-0}" = "1" ]; then
+                echo "[REC] ACTIVE | Folder: $_NS_REC_ROOT | Log: $_NS_REC_FILE"
+            else
+                echo "[REC] Not currently recording. Run 'rec' to start."
+            fi
+            return 0
+            ;;
+        stop)
+            if [ "${_NS_REC_ACTIVE:-0}" = "1" ]; then
+                echo "[REC] Stopping recording..."
+                exit 0
+            else
+                echo "[REC] Not currently recording."
+                return 0
+            fi
+            ;;
+    esac
+
+    if [ "${_NS_REC_ACTIVE:-0}" = "1" ]; then
+        echo "[REC] Already recording to: $_NS_REC_FILE (type 'rec stop' or 'exit' to finish)."
+        return 0
+    fi
+
+    if ! _have script; then
+        echo "[ERROR] 'script' utility not found on this host."
+        return 1
+    fi
+
+    local target_root="$PWD"
+    local final_log="$PWD/06_session_rec.txt"
+
+    local chk="$PWD"
+    local found_b="" found_t=""
+    while [ -n "$chk" ] && [ "$chk" != "/" ]; do
+        found_t=$(_ns_detect_type "$chk")
+        if [ -n "$found_t" ]; then
+            found_b="$chk"
+            break
+        fi
+        chk=$(dirname "$chk")
+    done
+
+    if [ -n "$found_b" ]; then
+        _NS_ROOT="$found_b"
+        _NS_TYPE="$found_t"
+        _ns_populate_ctx_details
+        target_root="$_NS_ROOT"
+        local node_dir
+        node_dir=$(_ns_case_triage_dir --mkdir)
+        final_log="$node_dir/06_session_rec.txt"
+    fi
+
+    local raw_tmp
+    raw_tmp=$(mktemp "/tmp/ns_rec.XXXXXX")
+    local start_ts
+    start_ts=$(date '+%Y-%m-%d %H:%M:%S %Z')
+
+    echo -e "\n\e[1;32m[REC] Recording started -> $final_log\e[0m"
+    echo -e "\e[90m      Pager disabled for clean text. Auto-stops after 2h idle or leaving folder.\e[0m"
+    echo -e "\e[90m      Type 'rec stop' or 'exit' to end recording.\e[0m\n"
+
+    {
+        echo ""
+        echo "================================================================================"
+        echo "SESSION RECORDING STARTED : $start_ts"
+        echo "DIRECTORY                 : $target_root"
+        echo "================================================================================"
+    } >> "$final_log"
+
+    _NS_REC_ACTIVE=1 _NS_REC_ROOT="$target_root" _NS_REC_FILE="$final_log" _NS_REC_LAST_TS="$(date +%s)" script -q "$raw_tmp" "$SHELL"
+
+    local esc bel
+    esc=$(printf '\033')
+    bel=$(printf '\007')
+    sed -e "s/${esc}\[[0-9;]*[a-zA-Z]//g" -e "s/${esc}\][^${bel}]*${bel}//g" "$raw_tmp" 2>/dev/null | tr -d '\r' >> "$final_log"
+    rm -f "$raw_tmp"
+
+    {
+        echo "--------------------------------------------------------------------------------"
+        echo "SESSION RECORDING ENDED   : $(date '+%Y-%m-%d %H:%M:%S %Z')"
+        echo "================================================================================"
+        echo ""
+    } >> "$final_log"
+
+    echo -e "\n\e[1;32m[REC] Saved clean plain-text session log to: $final_log\e[0m\n"
+}
