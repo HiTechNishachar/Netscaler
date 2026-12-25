@@ -791,31 +791,29 @@ nsmatch() {
     local out_file="$out_base/00_cross_bundle_match.txt"
 
     _nsmatch_render() {
-        echo -e "\n\e[1m================================================================================\e[0m"
-        echo -e "\e[1m  CROSS-BUNDLE CORRELATION REPORT (${#bpaths[@]} BUNDLES) ${filter:+| Filter: $filter}\e[0m"
-        echo -e "\e[1m================================================================================\e[0m"
-        echo "  Case Root    : $case_root"
-        echo "  Generated At : $(date '+%Y-%m-%d %H:%M:%S %Z')"
+        # Helper: collect active + newest max_rot files per base, ordered oldest->newest so tail shows newest events
+        _nsm_collect_logs() {
+            local ldir="$1" max_r="$2"
+            shift 2
+            local b f seen="|"
+            for b in "$@"; do
+                local batch=()
+                while IFS= read -r f; do [ -n "$f" ] && batch+=("$f"); done < <(_ns_list_rotated_logs "$ldir" "$b" "$max_r")
+                local bi=$(( ${#batch[@]} - 1 ))
+                while [ "$bi" -ge 0 ]; do
+                    f="${batch[$bi]}"
+                    case "$seen" in *"|$f|"*) ;; *) seen="${seen}${f}|"; printf '%s\n' "$f" ;; esac
+                    bi=$((bi - 1))
+                done
+            done
+        }
 
-        # --- 1. Clock & Timezone Alignment ---
-        echo -e "\n\e[1;36m[1. Clock & Timezone Alignment Across All Bundles]:\e[0m"
-        echo "  ------------------------------------------------------------------------------"
-        local i adc_ips=() adc_builds=() adm_roots=() agt_roots=() adc_roots=()
+        # Pre-classify bundles to detect pairing type (ADC+Console/Agent vs HA Pair vs Same-Node Snapshots)
+        local i adc_ips=() adc_builds=() adm_roots=() agt_roots=() adc_roots=() sdx_roots=()
         for i in "${!bpaths[@]}"; do
-            local t="${btypes[$i]}"
-            local p="${bpaths[$i]}"
+            local t="${btypes[$i]}" p="${bpaths[$i]}"
             local bn
             bn=$(basename "$p")
-            local search_p="$p"
-            if [ "$t" = "SDX" ]; then
-                local sv
-                sv=$(find "$p" -maxdepth 2 -type d -name "Management_Service_*" 2>/dev/null | head -n 1)
-                [ -n "$sv" ] && search_p="$sv"
-            fi
-            local tz
-            tz=$(_ns_get_tz "$search_p")
-            printf "  [%-9s] %-42s\n              TZ: %s\n" "$t" "$bn" "$tz"
-
             if [ "$t" = "ADC" ] || [ "$t" = "BLX" ]; then
                 adc_roots+=("$p")
                 local aip="" aver=""
@@ -831,11 +829,64 @@ nsmatch() {
                 adm_roots+=("$p")
             elif [ "$t" = "ADM_AGENT" ]; then
                 agt_roots+=("$p")
+            elif [ "$t" = "SDX" ]; then
+                sdx_roots+=("$p")
             fi
         done
 
-        # --- 2. ADC Actual Build vs Console Polled Build ---
-        echo -e "\n\e[1;36m[2. ADC Actual Build vs. Console Polled Inventory Check]:\e[0m"
+        local mps_cnt=$(( ${#adm_roots[@]} + ${#agt_roots[@]} ))
+        local adc_cnt=${#adc_roots[@]}
+        local uniq_ip_cnt=0 first_ip=""
+        if [ ${#adc_ips[@]} -gt 0 ]; then
+            uniq_ip_cnt=$(printf '%s\n' "${adc_ips[@]}" | sort -u | wc -l | tr -d ' ')
+            first_ip=$(printf '%s\n' "${adc_ips[@]}" | sort -u | head -n 1)
+        fi
+
+        local pair_label="Multi-Bundle (${#bpaths[@]} nodes)"
+        if [ "$adc_cnt" -gt 0 ] && [ "$mps_cnt" -gt 0 ]; then
+            pair_label="ADC + Console/Agent ($adc_cnt ADC/BLX, ${#adm_roots[@]} Console, ${#agt_roots[@]} Agent)"
+        elif [ "$adc_cnt" -ge 2 ] && [ "$mps_cnt" -eq 0 ] && [ ${#sdx_roots[@]} -eq 0 ]; then
+            if [ "$uniq_ip_cnt" -eq 1 ]; then
+                pair_label="Same-Node Snapshots (Before/After -- NSIP: $first_ip)"
+            elif [ "$uniq_ip_cnt" -ge 2 ]; then
+                pair_label="HA Pair / Multi-ADC ($uniq_ip_cnt distinct NSIPs)"
+            fi
+        elif [ "$adc_cnt" -eq 0 ] && [ "$mps_cnt" -gt 0 ]; then
+            pair_label="Console / Agent Multi-Bundle (${#adm_roots[@]} Console, ${#agt_roots[@]} Agent)"
+        fi
+
+        echo -e "\n\e[1m================================================================================\e[0m"
+        echo -e "\e[1m  CROSS-BUNDLE CORRELATION REPORT (${#bpaths[@]} BUNDLES) ${filter:+| Filter: $filter}\e[0m"
+        echo -e "\e[1m================================================================================\e[0m"
+        echo "  Case Root    : $case_root"
+        echo "  Pairing      : $pair_label"
+        echo "  Generated At : $(date '+%Y-%m-%d %H:%M:%S %Z')"
+
+        # --- 1. Clock & Timezone Alignment ---
+        echo -e "\n\e[1;36m[1. Clock & Timezone Alignment Across All Bundles]:\e[0m"
+        echo "  ------------------------------------------------------------------------------"
+        for i in "${!bpaths[@]}"; do
+            local t="${btypes[$i]}"
+            local p="${bpaths[$i]}"
+            local bn
+            bn=$(basename "$p")
+            local search_p="$p"
+            if [ "$t" = "SDX" ]; then
+                local sv
+                sv=$(find "$p" -maxdepth 2 -type d -name "Management_Service_*" 2>/dev/null | head -n 1)
+                [ -n "$sv" ] && search_p="$sv"
+            fi
+            local tz
+            tz=$(_ns_get_tz "$search_p")
+            printf "  [%-9s] %-42s\n              TZ: %s\n" "$t" "$bn" "$tz"
+        done
+
+        # --- 2. Firmware / Build Comparison ---
+        if [ "$mps_cnt" -gt 0 ]; then
+            echo -e "\n\e[1;36m[2. ADC Actual Build vs. Console Polled Inventory Check]:\e[0m"
+        else
+            echo -e "\n\e[1;36m[2. ADC Firmware Build Comparison]:\e[0m"
+        fi
         echo "  ------------------------------------------------------------------------------"
         if [ ${#adc_builds[@]} -eq 0 ]; then
             echo "  -> No ADC/BLX bundles found in this case."
@@ -863,52 +914,158 @@ nsmatch() {
                     done
                 fi
             done
+
+            # Auto-highlight firmware jump on Same-Node Snapshots (same NSIP, differing builds)
+            if [ "$adc_cnt" -ge 2 ]; then
+                local fw_jumps
+                fw_jumps=$(printf '%s\n' "${adc_builds[@]}" | awk -F'|' '
+                    {
+                        ip = $1; ver = $2
+                        if (ip == "unknown" || ver == "Version N/A") next
+                        if (!(ip in first_v)) {
+                            first_v[ip] = ver
+                            seq[ip] = ver
+                        } else if (last_v[ip] != ver) {
+                            seq[ip] = seq[ip] " -> " ver
+                            changed[ip] = 1
+                        }
+                        last_v[ip] = ver
+                    }
+                    END {
+                        for (ip in changed) {
+                            printf "  [FIRMWARE JUMP] NSIP %s: %s\n", ip, seq[ip]
+                        }
+                    }
+                ')
+                if [ -n "$fw_jumps" ]; then
+                    echo -e "\e[33m$fw_jumps\e[0m"
+                fi
+            fi
         fi
 
-        # Build effective correlation pattern
+        # Build effective correlation pattern for MPS side
         local corr_pat="$filter"
         if [ -z "$corr_pat" ] && [ ${#adc_ips[@]} -gt 0 ]; then
             corr_pat=$(printf '%s\n' "${adc_ips[@]}" | sort -u | tr '\n' '|' | sed 's/|$//')
         fi
 
-        # --- 3. Two-Way Log Correlation ---
-        echo -e "\n\e[1;36m[3. Two-Way Log Correlation (Pattern: ${corr_pat:-ERROR/FAIL})]:\e[0m"
+        # --- 3. Log Correlation (Newest-First Rotated Walk + API Poll Summary + Strict Error Filter) ---
+        if [ -n "$filter" ]; then
+            echo -e "\n\e[1;36m[3. Cross-Bundle Log Correlation (Filter: $filter)]:\e[0m"
+        elif [ "$mps_cnt" -gt 0 ]; then
+            echo -e "\n\e[1;36m[3. Two-Way Log Correlation (ADC Errors & Pollers <-> MPS Pattern: ${corr_pat:-ERROR/FAIL})]:\e[0m"
+        else
+            echo -e "\n\e[1;36m[3. ADC Console/API Poll Summary & Recent NITRO / AutoReg Errors]:\e[0m"
+        fi
         echo "  ------------------------------------------------------------------------------"
 
-        echo "  --- [ADC Side: nitro.log* & admautoreg.log*] ---"
-        local adc_any=0 ap
-        for ap in "${adc_roots[@]}"; do
-            local ahits
-            if [ -n "$filter" ]; then
-                ahits=$(find "$ap/var/log" -maxdepth 1 \( -name "nitro.log*" -o -name "admautoreg.log*" -o -name "ns.log*" \) -exec zgrep -HinE -- "$filter" {} + 2>/dev/null | tail -n 15)
-            else
-                ahits=$(find "$ap/var/log" -maxdepth 1 \( -name "nitro.log*" -o -name "admautoreg.log*" \) -exec zgrep -HinE '"severity":[[:space:]]*"ERROR"|"errorcode":|ADM_User|fail|error' {} + 2>/dev/null | tail -n 15)
-            fi
-            if [ -n "$ahits" ]; then
-                adc_any=1
-                echo "  [$(basename "$ap")]:"
-                echo "$ahits" | sed 's/^/    /'
-            fi
-        done
-        [ "$adc_any" -eq 0 ] && echo "    -> No matching ADC nitro/autoreg log entries."
+        if [ "$adc_cnt" -gt 0 ]; then
+            echo "  --- [ADC Side: newest nitro.log* & admautoreg.log*] ---"
+            local adc_any=0 ap
+            for ap in "${adc_roots[@]}"; do
+                local bn
+                bn=$(basename "$ap")
+                local nitro_files=() adc_err_files=() f
+                while IFS= read -r f; do [ -n "$f" ] && nitro_files+=("$f"); done < <(_nsm_collect_logs "$ap/var/log" 3 "nitro.log")
+                if [ -n "$filter" ]; then
+                    while IFS= read -r f; do [ -n "$f" ] && adc_err_files+=("$f"); done < <(_nsm_collect_logs "$ap/var/log" 3 "nitro.log" "admautoreg.log" "ns.log")
+                else
+                    while IFS= read -r f; do [ -n "$f" ] && adc_err_files+=("$f"); done < <(_nsm_collect_logs "$ap/var/log" 3 "nitro.log" "admautoreg.log")
+                fi
 
-        echo -e "\n  --- [Console & Agent Side: mps_inventory / mps_cloudagent / cve_version_check] ---"
-        local mps_any=0 mp
-        for mp in "${adm_roots[@]}" "${agt_roots[@]}"; do
-            local mhits
-            if [ -n "$corr_pat" ]; then
-                mhits=$(find "$mp/var/mps/log" -maxdepth 1 \( -name "mps_inventory.log*" -o -name "mps_event.log*" -o -name "mps_cloudagent.log*" -o -name "mps_service.log*" -o -name "cve_version_check.log*" -o -name "nstelemetry.log*" \) -exec zgrep -HinE -- "$corr_pat" {} + 2>/dev/null | grep -iE "error|fail|warn|cve|401|403|407|timeout|retry|errorcode|AgentMsgRouter" | tail -n 20)
-            else
-                mhits=$(find "$mp/var/mps/log" -maxdepth 1 \( -name "mps_inventory.log*" -o -name "mps_cloudagent.log*" -o -name "cve_version_check.log*" \) -exec zgrep -HinE "ERROR|FATAL|errorcode:|CVE-" {} + 2>/dev/null | tail -n 20)
-            fi
-            if [ -n "$mhits" ]; then
-                mps_any=1
-                echo "  [$(basename "$mp")]:"
-                echo "$mhits" | sed 's/^/    /'
-            fi
-        done
-        [ "$mps_any" -eq 0 ] && echo "    -> No matching Console/Agent log entries."
+                # 1-line Console/API Poll Summary per ADC (from newest nitro.log* chronological stream)
+                local poll_sum=""
+                if [ ${#nitro_files[@]} -gt 0 ]; then
+                    poll_sum=$(LC_ALL=C zcat -f "${nitro_files[@]}" 2>/dev/null | LC_ALL=C awk '
+                        /Status "Success"/ {
+                            ts = $1 " " $2 " " $3
+                            adm = ""; usr = ""; rip = ""
+                            for (i = 1; i < NF; i++) {
+                                if ($i == "ADM_User") adm = $(i + 1)
+                                else if ($i == "User") usr = $(i + 1)
+                                else if ($i == "Remote_ip") rip = $(i + 1)
+                            }
+                            if (rip == "") rip = "unknown"
+                            if (adm != "" && adm != "NONE") {
+                                key = adm " @ " rip
+                                has_real = 1
+                                real_ok[key] = ts
+                                real_cnt[key]++
+                            } else if (usr != "") {
+                                key = usr " @ " rip " (direct)"
+                                dir_ok[key] = ts
+                                dir_cnt[key]++
+                            }
+                        }
+                        END {
+                            n = 0
+                            if (has_real) {
+                                for (k in real_ok) {
+                                    printf "    [API Poller] %s | Last OK: %s (%d OK)\n", k, real_ok[k], real_cnt[k]
+                                    if (++n >= 4) break
+                                }
+                            } else {
+                                for (k in dir_ok) {
+                                    printf "    [API Poller] %s | Last OK: %s (%d OK)\n", k, dir_ok[k], dir_cnt[k]
+                                    if (++n >= 4) break
+                                }
+                            }
+                        }
+                    ')
+                fi
+
+                local ahits=""
+                if [ ${#adc_err_files[@]} -gt 0 ]; then
+                    if [ -n "$filter" ]; then
+                        ahits=$(LC_ALL=C zgrep -HinE -- "$filter" "${adc_err_files[@]}" 2>/dev/null | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | tail -n 15)
+                    else
+                        ahits=$(LC_ALL=C zgrep -HinE '"severity":[[:space:]]*"ERROR"|"errorcode":|fail|error' "${adc_err_files[@]}" 2>/dev/null | LC_ALL=C grep -v 'Status "Success"' | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | tail -n 15)
+                    fi
+                fi
+
+                if [ -n "$poll_sum" ] || [ -n "$ahits" ]; then
+                    adc_any=1
+                    echo "  [$bn]:"
+                    [ -n "$poll_sum" ] && echo "$poll_sum"
+                    if [ -n "$ahits" ]; then
+                        echo "$ahits" | sed 's/^/    /'
+                    else
+                        echo "    -> No NITRO/AutoReg error entries in recent logs."
+                    fi
+                fi
+            done
+            [ "$adc_any" -eq 0 ] && echo "    -> No matching ADC nitro/autoreg log entries."
+        fi
+
+        if [ "$mps_cnt" -gt 0 ]; then
+            echo -e "\n  --- [Console & Agent Side: newest mps_inventory / mps_cloudagent / cve_version_check] ---"
+            local mps_any=0 mp
+            for mp in "${adm_roots[@]}" "${agt_roots[@]}"; do
+                local mfiles=() mf
+                if [ -n "$corr_pat" ]; then
+                    while IFS= read -r mf; do [ -n "$mf" ] && mfiles+=("$mf"); done < <(_nsm_collect_logs "$mp/var/mps/log" 3 "mps_inventory.log" "mps_event.log" "mps_cloudagent.log" "mps_service.log" "cve_version_check.log" "nstelemetry.log")
+                else
+                    while IFS= read -r mf; do [ -n "$mf" ] && mfiles+=("$mf"); done < <(_nsm_collect_logs "$mp/var/mps/log" 3 "mps_inventory.log" "mps_cloudagent.log" "cve_version_check.log")
+                fi
+
+                local mhits=""
+                if [ ${#mfiles[@]} -gt 0 ]; then
+                    if [ -n "$corr_pat" ]; then
+                        mhits=$(LC_ALL=C zgrep -HinE -- "$corr_pat" "${mfiles[@]}" 2>/dev/null | LC_ALL=C grep -iE "error|fail|warn|cve|401|403|407|timeout|retry|errorcode|AgentMsgRouter" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | tail -n 20)
+                    else
+                        mhits=$(LC_ALL=C zgrep -HinE "ERROR|FATAL|errorcode:|CVE-" "${mfiles[@]}" 2>/dev/null | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | tail -n 20)
+                    fi
+                fi
+                if [ -n "$mhits" ]; then
+                    mps_any=1
+                    echo "  [$(basename "$mp")]:"
+                    echo "$mhits" | sed 's/^/    /'
+                fi
+            done
+            [ "$mps_any" -eq 0 ] && echo "    -> No matching Console/Agent log entries."
+        fi
         echo ""
+        unset -f _nsm_collect_logs
     }
 
     if [ "$save_mode" -eq 1 ]; then
