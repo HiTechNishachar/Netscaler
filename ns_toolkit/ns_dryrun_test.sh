@@ -525,6 +525,107 @@ EOF
         FAIL=$((FAIL + 1))
     fi
 
+    # Assert 13-18: Console real-world fixes (DD Mon YY dedup + 600-char cap, DbCorruptionCheck healthy,
+    #               mpshealth PG disk_usage + idle postgres, mpslic JWT strip, mpscve ns.csv columns,
+    #               nstriage single [TELEMETRY] + no debugger_on_panic)
+    CON_ADV="$TMP_BASE/console_adv_case/NetScaler_Console_172.16.3.20_14.1-74.34_19Nov2026.mps"
+    mkdir -p "$CON_ADV"/{mps,shell,var/log,var/nslog,var/mps/log,var/mps/mpsdb,var/mps/nstelemetry}
+    echo "14.1-74.34" > "$CON_ADV/mps/version.conf"
+    echo "-- sql" > "$CON_ADV/var/mps/adm_db_schema_dump.sql"
+    echo "Thu Nov 19 13:53:47 UTC 2026" > "$CON_ADV/shell/date.out"
+    printf "Total DB Size: 84 GB\n\naf_small size: 0 bytes\naf_huge size: 52 GB\naf_med size: 1200 MB\n" > "$CON_ADV/shell/disk_usage.txt"
+    printf "root 10 0.0 0.1 postgres: adm adm 127.0.0.1 idle\nroot 11 0.0 0.1 postgres: adm adm 127.0.0.1 idle\nroot 12 0.0 0.5 mas_inventory\n" > "$CON_ADV/shell/ps-aluxwr.out"
+    echo "debug.debugger_on_panic: 0 -> 1" > "$CON_ADV/var/nslog/dmesg.boot"
+    echo "Nov 19 10:00:00 adm initmas: setting up /sbin/reboot wrapper" > "$CON_ADV/var/log/messages"
+    printf 'Table is healthy: "Owner"."af_ssl_error_l4p_w26"\nTable is healthy: "Owner"."af_http_error_l4p_w26"\n' > "$CON_ADV/var/mps/log/DbCorruptionCheck.log"
+    echo "Nov 19 10:00:00 pg_ctl: FATAL: lock file \"postmaster.pid\" already exists" > "$CON_ADV/var/mps/log/pg_ctl.log"
+    echo "Nov 19 10:00:00 ERROR telemetry upload failed" > "$CON_ADV/var/mps/log/nstelemetry.log"
+    echo "tok" > "$CON_ADV/var/mps/nstelemetry/telemetry_execution_token.txt"
+    printf "nsip,hostname,nstype,plt_bw_total,activation_status,adm_signed_token\n10.1.1.1,adc1,VPX,1000,Active,EYJhbGciOiJSUzI1NiJ9_SUPER_LONG_JWT_SECRET_BLOB_SHOULD_BE_OMITTED\n" > "$CON_ADV/var/mps/mpsdb/las_license_device.csv"
+    printf "id,password,ip_address,hostname,version,instance_state\n1,SECRET_PASS_123,10.1.1.1,adc1,NS14.1-74.34,Up\n" > "$CON_ADV/var/mps/mpsdb/ns.csv"
+    printf '19 Oct 26 05:26:23.258 [#220] [Error] Poll failed for 10.1.1.1\n19 Oct 26 05:27:24.999 [#315] [Error] Poll failed for 10.1.1.2\n' > "$CON_ADV/var/mps/log/mps_inventory.log"
+    big_pad=$(printf 'A%.0s' $(seq 1 1200))
+    printf '19 Oct 26 05:28:00.111 [Error] Big payload: %s\n' "$big_pad" >> "$CON_ADV/var/mps/log/mps_inventory.log"
+
+    out_dedup=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cat '$CON_ADV/var/mps/log/mps_inventory.log' | _ns_smart_dedup 5000 500" </dev/null 2>&1)
+    if echo "$out_dedup" | grep -q "\[     2 hits\] (19 Oct 26 05:26:23 -> 19 Oct 26 05:27:24)" && echo "$out_dedup" | grep -q "\[truncated from "; then
+        echo "[PASS] [ADV-CON-DEDUP] DD Mon YY + [#PID] collapsed cleanly & oversized line truncated."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-CON-DEDUP] DD Mon YY dedup or oversized line truncation failed!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    out_ct=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$CON_ADV' && nstriage -q" </dev/null 2>&1)
+    if ! echo "$out_ct" | grep -q "PostgreSQL/PGXL FATAL/corruption" && ! echo "$out_ct" | grep -q "debugger_on_panic" && ! echo "$out_ct" | grep -q "\[WARNING\].*Telemetry:" && echo "$out_ct" | grep -q "\[TELEMETRY\] FAILING"; then
+        echo "[PASS] [ADV-CON-TRIAGE] Zero false DB CRITICAL on healthy tables/postmaster.pid, no debugger_on_panic & single [TELEMETRY] line."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-CON-TRIAGE] Console nstriage had false DB CRITICAL, debugger_on_panic, or duplicate [TELEMETRY]!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    out_mh=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$CON_ADV' && mpshealth" </dev/null 2>&1)
+    if echo "$out_mh" | grep -q "Postgres idle backends: 2" && echo "$out_mh" | grep -q "mas_inventory" && echo "$out_mh" | grep -A 3 "Total DB Size: 84 GB" | grep -q "af_huge size: 52 GB"; then
+        echo "[PASS] [ADV-CON-HEALTH] mpshealth sorted PG disk_usage.txt descending & collapsed idle postgres backends."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-CON-HEALTH] mpshealth PG disk_usage sorting or idle postgres collapse failed!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    out_ml=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$CON_ADV' && mpslic" </dev/null 2>&1)
+    if echo "$out_ml" | grep -q "10.1.1.1" && ! echo "$out_ml" | grep -q "SUPER_LONG_JWT_SECRET_BLOB"; then
+        echo "[PASS] [ADV-CON-LIC] mpslic formatted las_license_device.csv cleanly without raw JWT blob."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-CON-LIC] mpslic leaked raw JWT blob or dropped device row!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    out_mc=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$CON_ADV' && mpscve" </dev/null 2>&1)
+    if echo "$out_mc" | grep -q "NS14.1-74.34" && ! echo "$out_mc" | grep -q "SECRET_PASS_123"; then
+        echo "[PASS] [ADV-CON-CVE] mpscve extracted ns.csv IP/version cleanly without exposing password."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-CON-CVE] mpscve leaked password column or missed NS14.1-74.34!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    out_nb=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$CON_ADV' && nsboot" </dev/null 2>&1)
+    if ! echo "$out_nb" | grep -qE "debugger_on_panic|initmas:"; then
+        echo "[PASS] [ADV-CON-BOOT] nsboot excluded benign debugger_on_panic & initmas reboot wrapper noise."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-CON-BOOT] nsboot still printed debugger_on_panic or initmas noise!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    # Assert 19: _ns_telemetry_verdict ignores [Debug] / .407 ms / healthy NITRORESP "errorcode": 0
+    TV_OK_DIR="$TMP_BASE/tv_ok_case/NetScaler_Console_10.30.1.40_14.1_26Dec2026.mps"
+    mkdir -p "$TV_OK_DIR"/{mps,var/mps/log,var/mps/mpsdb,var/mps/nstelemetry}
+    echo "14.1" > "$TV_OK_DIR/mps/version.conf"
+    echo "-- sql" > "$TV_OK_DIR/var/mps/adm_db_schema_dump.sql"
+    echo "tok123" > "$TV_OK_DIR/var/mps/nstelemetry/telemetry_execution_token.txt"
+    printf '19 Nov 26 10:00:00.407 [Debug] GraphQL 200 OK\nNITRORESP : { "errorcode": 0, "message": "Done", "severity": "NONE" }\n' > "$TV_OK_DIR/var/mps/log/nstelemetry.log"
+    out_tv=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$TV_OK_DIR' && nstriage -q" </dev/null 2>&1)
+    if echo "$out_tv" | grep -q "\[TELEMETRY\] OK"; then
+        echo "[PASS] [ADV-TV-NOFALSE] _ns_telemetry_verdict returned OK on .407 ms [Debug] + healthy NITRORESP."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-TV-NOFALSE] _ns_telemetry_verdict falsely flagged .407 ms [Debug] or healthy NITRORESP!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    # Assert 20: nstriage Branch B sorts PostgreSQL disk_usage.txt descending (af_huge 52 GB visible)
+    if echo "$out_ct" | grep -q "af_huge size: 52 GB"; then
+        echo "[PASS] [ADV-CON-TRIAGE-DU] nstriage Branch B sorted PostgreSQL disk_usage.txt descending."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-CON-TRIAGE-DU] nstriage Branch B did not sort PostgreSQL disk_usage.txt!"
+        FAIL=$((FAIL + 1))
+    fi
+
     echo -e "\n================================================================================"
     echo "DRY-RUN SUMMARY: PASS=$PASS | FAIL=$FAIL | SKIP=$SKIP"
     echo "================================================================================"
