@@ -28,6 +28,11 @@ _ns_showcmd_section() {
     ' "$file" 2>/dev/null
 }
 
+# Internal helper: portable version sort (falls back to plain sort on older FreeBSD)
+_ns_sort_v() {
+    sort -V 2>/dev/null || sort
+}
+
 # Internal helper: strict core/crash dump filter for directory_listing.txt (excludes newnslog/pitboss_policy/support.tgz)
 _ns_filter_core_listing() {
     awk '
@@ -180,7 +185,7 @@ sysinfo() {
             if _have jq; then
                 dmode=$(jq -r 'to_entries | map("\(.key)=\(.value)") | join(", ")' "$_NS_ROOT/var/mps/log/deployment_info.json" 2>/dev/null | cut -c1-100)
             else
-                dmode=$(tr '\n' ' ' < "$_NS_ROOT/var/mps/log/deployment_info.json" 2>/dev/null | sed 's/[[:space:]]\+/ /g' | cut -c1-100)
+                dmode=$(tr '\n' ' ' < "$_NS_ROOT/var/mps/log/deployment_info.json" 2>/dev/null | tr -s '[:space:]' ' ' | cut -c1-100)
             fi
             [ -n "$dmode" ] && echo "[Deployment] : $dmode"
         fi
@@ -410,7 +415,9 @@ nsips() {
         grep -iE "^bind vlan " "$CONF" | sed 's/^/  - /'
 
         echo -e "\n\e[90m[NetProfiles (Custom Source IPs)]:\e[0m"
-        grep -iE "^add netProfile " "$CONF" | sed 's/^/  - /' || echo "  -> None configured."
+        local np_out
+        np_out=$(grep -iE "^add netProfile " "$CONF" 2>/dev/null)
+        [ -n "$np_out" ] && echo "$np_out" | sed 's/^/  - /' || echo "  -> None configured."
 
         echo -e "\n\e[90m[Static Routes]:\e[0m"
         grep -iE "^add route " "$CONF" | awk '{printf "  - %-16s / %-15s -> GW: %s\n", $3, $4, $5}'
@@ -616,18 +623,23 @@ nslist() {
         echo -e "\n\e[1m=== [DETAILED CONFIG & BINDINGS FOR: $FILTER] ===\e[0m"
         echo -e "\e[90m[Source]: $CONF\e[0m"
 
+        local d_def d_bnd d_ssl d_live
         echo -e "\n\e[1;36m[1. Definition (add / set)]:\e[0m"
-        grep -iE -- "^(add|set) (lb vserver|cs vserver|vpn vserver|authentication vserver|service|serviceGroup) [^ ]*${FILTER}" "$CONF" | sed 's/^/  /' || echo "  -> No definition found."
+        d_def=$(grep -iE -- "^(add|set) (lb vserver|cs vserver|vpn vserver|authentication vserver|service|serviceGroup) [^ ]*${FILTER}" "$CONF" 2>/dev/null)
+        [ -n "$d_def" ] && echo "$d_def" | sed 's/^/  /' || echo "  -> No definition found."
 
         echo -e "\n\e[1;32m[2. Bindings (Members, Monitors, Policies)]:\e[0m"
-        grep -iE -- "^bind (lb vserver|cs vserver|vpn vserver|authentication vserver|service|serviceGroup) [^ ]*${FILTER}" "$CONF" | grep -v "analyticsProfile" | sed 's/^/  /' || echo "  -> No bindings found."
+        d_bnd=$(grep -iE -- "^bind (lb vserver|cs vserver|vpn vserver|authentication vserver|service|serviceGroup) [^ ]*${FILTER}" "$CONF" 2>/dev/null | grep -v "analyticsProfile")
+        [ -n "$d_bnd" ] && echo "$d_bnd" | sed 's/^/  /' || echo "  -> No bindings found."
 
         echo -e "\n\e[1;33m[3. SSL Profile & Certificate Bindings]:\e[0m"
-        grep -iE -- "^(set|bind) ssl (vserver|service|serviceGroup) [^ ]*${FILTER}" "$CONF" | sed 's/^/  /' || echo "  -> No SSL bindings found."
+        d_ssl=$(grep -iE -- "^(set|bind) ssl (vserver|service|serviceGroup) [^ ]*${FILTER}" "$CONF" 2>/dev/null)
+        [ -n "$d_ssl" ] && echo "$d_ssl" | sed 's/^/  /' || echo "  -> No SSL bindings found."
 
         if [ -n "$SHOWCMDS" ]; then
             echo -e "\n\e[1;35m[4. Live Status from showcmds.txt]:\e[0m"
-            grep -iE -- "(${FILTER}).*(State:|UP|DOWN|OUT OF SERVICE)" "$SHOWCMDS" 2>/dev/null | head -n 15 | sed 's/^/  /' || echo "  -> No live status entries found."
+            d_live=$(grep -iE -- "(${FILTER}).*(State:|UP|DOWN|OUT OF SERVICE)" "$SHOWCMDS" 2>/dev/null | head -n 15)
+            [ -n "$d_live" ] && echo "$d_live" | sed 's/^/  /' || echo "  -> No live status entries found."
         fi
         echo ""
         return 0
@@ -853,7 +865,7 @@ nslic() {
         if [ -s "$lic_dir/las_cert.pem" ]; then
             if _have openssl; then
                 local cert_dates
-                cert_dates=$(openssl x509 -in "$lic_dir/las_cert.pem" -noout -dates -subject 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]\+/ /g')
+                cert_dates=$(openssl x509 -in "$lic_dir/las_cert.pem" -noout -dates -subject 2>/dev/null | tr '\n' ' ' | tr -s '[:space:]' ' ')
                 if [ -n "$cert_dates" ]; then
                     echo "  las_cert.pem  : $cert_dates"
                 else
@@ -987,27 +999,35 @@ nsdiff() {
             return 1
         fi
 
-        local ts_match=0
+        local ts_state="unknown"
         if [ -n "$_NS_SHOWCMDS" ] && [ -r "$_NS_SHOWCMDS" ]; then
             local t_chg t_sav
             t_chg=$(grep -i "Last Config Changed Time" "$_NS_SHOWCMDS" 2>/dev/null | head -n 1 | cut -d ':' -f 2- | tr -d '\r' | xargs)
             t_sav=$(grep -i "Last Config Saved Time" "$_NS_SHOWCMDS" 2>/dev/null | head -n 1 | cut -d ':' -f 2- | tr -d '\r' | xargs)
-            if [ -n "$t_chg" ] && [ -n "$t_sav" ] && [ "$t_chg" = "$t_sav" ]; then
-                ts_match=1
+            if [ -n "$t_chg" ] && [ -n "$t_sav" ]; then
+                if [ "$t_chg" = "$t_sav" ]; then
+                    ts_state="match"
+                else
+                    ts_state="mismatch"
+                fi
             fi
         fi
 
         local stats_line s_add s_rem p_mod
         stats_line=$(_nsdiff_classify "$saved" "$run" | grep "^STATS|" | head -n 1)
+        unset -f _nsdiff_classify
         IFS='|' read -r _ s_add s_rem p_mod <<< "$stats_line"
         s_add=${s_add:-0}; s_rem=${s_rem:-0}; p_mod=${p_mod:-0}
 
         if [ "$s_add" -eq 0 ] && [ "$s_rem" -eq 0 ] && [ "$p_mod" -eq 0 ]; then
             echo "OK (Saved and running configs are identical)"
             return 0
-        elif [ "$ts_match" -eq 1 ]; then
+        elif [ "$ts_state" = "match" ]; then
             echo "OK (Last Config Saved == Changed time in showcmds.txt; ${s_add}/${s_rem}/${p_mod} raw diffs are ns_running_config explicit defaults)"
             return 0
+        elif [ "$ts_state" = "mismatch" ]; then
+            echo "[WARNING] Unsaved config drift (Last Config Changed != Saved; +${s_add} new / -${s_rem} removed / ~${p_mod} modified parameter lines -- run 'nsdiff' to inspect)"
+            return 2
         elif [ "$s_add" -eq 0 ] && [ "$s_rem" -eq 0 ]; then
             echo "OK / INFO (No added/removed commands; ${p_mod} existing object line(s) differ only in parameters -- likely ns_running_config explicit defaults)"
             return 0
@@ -1042,7 +1062,7 @@ nsdiff() {
 
         while IFS= read -r f; do [ -n "$f" ] && raw_ordered+=("$f"); done < <(find "$root" -maxdepth 3 -type f -path "*/nsconfig/ns.conf" 2>/dev/null | sort)
         while IFS= read -r f; do [ -n "$f" ] && raw_ordered+=("$f"); done < <(find "$root" -maxdepth 3 -type f \( -iname "*ns_running_config.conf*" -o -iname "*runningconfig*.txt" \) 2>/dev/null | sort)
-        while IFS= read -r f; do [ -n "$f" ] && raw_ordered+=("$f"); done < <(find "$root" -maxdepth 3 -type f \( -path "*/nsconfig/ns.conf.*" -o -path "*/nsconfig/*unified*.conf*" \) 2>/dev/null | sort -V)
+        while IFS= read -r f; do [ -n "$f" ] && raw_ordered+=("$f"); done < <(find "$root" -maxdepth 3 -type f \( -path "*/nsconfig/ns.conf.*" -o -path "*/nsconfig/*unified*.conf*" \) 2>/dev/null | _ns_sort_v)
 
         local configs=() vers=() times=() sizes=() tags=() rels=()
         local seen="|"
@@ -1187,6 +1207,7 @@ nsdiff() {
     else
         _nsdiff_render | _nspage
     fi
+    unset -f _nsdiff_classify _nsdiff_render
 }
 
 # --------------------------------------------------------------------
@@ -1360,11 +1381,7 @@ nscerts() {
     if [ -n "$SHOWCMDS" ] && grep -qi "show ssl certKey" "$SHOWCMDS" 2>/dev/null; then
         echo -e "\e[90m[Source]: $SHOWCMDS -> 'show ssl certKey'\e[0m\n"
         local CERT_BLOCK
-        CERT_BLOCK=$(awk '
-            /show ssl certKey/ { flag=1; next }
-            flag && (/^exec:|^>|^ Done$/) { exit }
-            flag { print }
-        ' "$SHOWCMDS")
+        CERT_BLOCK=$(_ns_showcmd_section "$SHOWCMDS" "show ssl certKey")
 
         if [ -n "$FILTER" ]; then
             local MATCHED_NAMES
@@ -1410,6 +1427,7 @@ nscerts() {
         echo -e "\e[90m['show ssl certKey' not found -- showing chains & bindings from ns.conf]\e[0m"
         nscerts -b "$FILTER"
     fi
+    unset -f _show_chain_and_bindings
 }
 
 nssec() {
@@ -1656,7 +1674,10 @@ nsvpn() {
     esac
     _ns_ctx || return 1
     echo -e "\n\e[1m[Hunting SSLVPN & ICA drops in /var/log/ns.log* & nsvpn.log*...]\e[0m"
-    find "$_NS_ROOT/var/log" -maxdepth 1 \( -name "ns.log*" -o -name "nsvpn.log*" \) -exec zgrep -HinE "sslvpn|STA ticket|ICA|vpn" {} + 2>/dev/null | grep -i -- "${1:-.}" | _nspage
+    {
+        find "$_NS_ROOT/var/log" -maxdepth 1 -name "ns.log*" -exec zgrep -HinE "sslvpn|STA ticket|ICA|VPN_" {} + 2>/dev/null | grep -v "CMD_EXECUTED"
+        find "$_NS_ROOT/var/log" -maxdepth 1 -name "nsvpn.log*" -exec zgrep -HinE "sslvpn|STA ticket|ICA|vpn|error|fail" {} + 2>/dev/null
+    } | grep -i -- "${1:-.}" | _nspage
 }
 
 nshttp() {
@@ -1719,7 +1740,7 @@ nscfg() {
     _ns_ctx || return 1
     if [ -z "$1" ]; then
         local files=() f
-        while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(find "$_NS_ROOT/nsconfig" -maxdepth 1 -name "ns.conf*" 2>/dev/null | sort -V)
+        while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(find "$_NS_ROOT/nsconfig" -maxdepth 1 -name "ns.conf*" 2>/dev/null | _ns_sort_v)
         if [ ${#files[@]} -eq 0 ]; then echo "No ns.conf files found."; return 0; fi
         local i choice=""
         for i in "${!files[@]}"; do

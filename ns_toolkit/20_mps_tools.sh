@@ -186,7 +186,7 @@ mpshealth() {
             for xh in "$mroot"/var/mps/mpsdb/xen_health_*.csv; do
                 [ -s "$xh" ] || continue
                 local xh_bad
-                xh_bad=$(grep -iE 'fail|down|crit|warn|degraded|error|false' "$xh" 2>/dev/null | head -n 5)
+                xh_bad=$(awk 'NR>1' "$xh" 2>/dev/null | grep -iE 'fail|down|crit|warn|degraded|error' | head -n 5)
                 if [ -n "$xh_bad" ]; then
                     echo "  [ALERT in $(basename "$xh")]:"
                     echo "$xh_bad" | sed 's/^/    /'
@@ -194,7 +194,7 @@ mpshealth() {
             done
             if [ -s "$mroot/var/mps/system_health/ipmi_sensor_list.txt" ]; then
                 local ipmi_bad
-                ipmi_bad=$(grep -iE 'cr|nc|nr|fail|fault|degraded|critical|non-recoverable' "$mroot/var/mps/system_health/ipmi_sensor_list.txt" 2>/dev/null | head -n 10)
+                ipmi_bad=$(grep -iE '\|[[:space:]]*(cr|nc|nr)[[:space:]]*\||fail|fault|degraded|critical|non-recoverable' "$mroot/var/mps/system_health/ipmi_sensor_list.txt" 2>/dev/null | head -n 10)
                 if [ -n "$ipmi_bad" ]; then
                     echo "  [IPMI Sensor Alerts]:"
                     echo "$ipmi_bad" | sed 's/^/    /'
@@ -913,14 +913,14 @@ nsmatch() {
 
     if [ "$save_mode" -eq 1 ]; then
         mkdir -p "$out_base" 2>/dev/null || { echo "[ERROR] Could not create $out_base"; return 1; }
-        local tmp_m esc
+        local tmp_m
         tmp_m=$(mktemp "/tmp/ns_match.XXXXXX")
         _nsmatch_render > "$tmp_m"
-        esc=$(printf '\033')
-        sed "s/${esc}\[[0-9;]*m//g" "$tmp_m" > "$out_file"
+        _ns_strip_ansi < "$tmp_m" > "$out_file"
         rm -f "$tmp_m"
         echo -e "\e[32m[OK] Cross-bundle correlation saved to: $out_file\e[0m"
     else
         _nsmatch_render | _nspage
     fi
+    unset -f _nsmatch_render
 }

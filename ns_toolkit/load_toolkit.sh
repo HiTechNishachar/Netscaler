@@ -253,6 +253,17 @@ nsupdate() {
         return 1
     fi
 
+    # Prune retired/renamed numbered modules before copying new ones
+    local old_m old_bn
+    for old_m in "$_NS_TOOLKIT_DIR"/[0-9][0-9]_*.sh; do
+        [ -f "$old_m" ] || continue
+        old_bn="${old_m##*/}"
+        if [ ! -f "$stage_dir/$old_bn" ]; then
+            echo "  [*] Pruning retired module: $old_bn"
+            rm -f "$old_m"
+        fi
+    done
+
     # Install verified files
     cp "$stage_dir/load_toolkit.sh" "$_NS_TOOLKIT_DIR/"
     cp "$stage_dir"/[0-9][0-9]_*.sh "$_NS_TOOLKIT_DIR/"

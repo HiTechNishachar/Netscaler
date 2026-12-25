@@ -4,14 +4,6 @@
 # Install as: ~/.ns_toolkit/30_triage_engine.sh
 # Requires  : 00_core.sh, 10_adc_tools.sh, 20_mps_tools.sh loaded first
 
-# Internal helper: strip ANSI escape codes cleanly (FreeBSD BSD sed safe)
-_ns_strip_ansi() {
-    local esc bel
-    esc=$(printf '\033')
-    bel=$(printf '\007')
-    LC_ALL=C sed -e "s/${esc}\[[0-9;?]*[a-zA-Z]//g" -e "s/${esc}\][^${bel}]*${bel}//g" | tr -d '\r'
-}
-
 # Internal helper: assemble a file with an exact line-numbered Table of Contents
 # Usage: _ns_write_with_toc <out_file> <title> <meta_file> <body_file> <toc_entries_file>
 # toc_entries_file format: "<body_line_num>|<section_title>"
@@ -623,7 +615,21 @@ nstriage() {
             # BLX Linux RAM / Worker sizing check
             if [ "$_NS_TYPE" = "BLX" ] && [ -r "$_NS_ROOT/shell/top-b.out" ]; then
                 local blx_mem_mb
-                blx_mem_mb=$(awk '/^MiB[ ]+Mem/ { gsub(/,/, ""); for(i=1;i<=NF;i++) if($i ~ /^[0-9]+(\.[0-9]+)?$/ && $(i+1)=="total") { printf "%d", $i; exit } }' "$_NS_ROOT/shell/top-b.out" 2>/dev/null)
+                blx_mem_mb=$(awk '
+                    /^(KiB|MiB|GiB)[ ]+Mem/ {
+                        unit = $1
+                        gsub(/,/, "")
+                        for (i = 1; i <= NF; i++) {
+                            if ($i ~ /^[0-9]+(\.[0-9]+)?$/ && $(i+1) == "total") {
+                                v = $i + 0
+                                if (unit == "KiB") v = v / 1024
+                                else if (unit == "GiB") v = v * 1024
+                                printf "%d", v
+                                exit
+                            }
+                        }
+                    }
+                ' "$_NS_ROOT/shell/top-b.out" 2>/dev/null)
                 if [ -n "$blx_mem_mb" ] && [ "$blx_mem_mb" -lt 4096 ]; then
                     echo -e "\e[33m -> [WARNING]: Low BLX Linux host RAM (${blx_mem_mb} MiB total; recommend >=4096 MiB)\e[0m"
                     SC_WARN+=("Low BLX Linux host RAM (${blx_mem_mb} MiB)")
@@ -652,7 +658,7 @@ nstriage() {
             # MPX Hardware Health (IPMI sensors, SEL, PSU, SMART)
             if _ns_has_glob "$_NS_ROOT/shell/ipmitool_*.out" || _ns_has_glob "$_NS_ROOT/shell/smartctl_*.out"; then
                 local mpx_hw_bad
-                mpx_hw_bad=$(grep -HinE "cr|nr|fault|fail|redundancy lost|power supply.*deassert|uncorrectable|reallocated|smart overall-health.*failed" "$_NS_ROOT"/shell/ipmitool_sensor_list.out "$_NS_ROOT"/shell/ipmitool_sel_elist.out "$_NS_ROOT"/shell/ipmitool_raw_AC_DC_PSU*.out "$_NS_ROOT"/shell/smartctl_*.out 2>/dev/null | grep -viE "0x00|no error|passed" | head -n 10)
+                mpx_hw_bad=$(grep -HinE "\|[[:space:]]*(cr|nc|nr)[[:space:]]*\||fault|fail|redundancy lost|power supply.*deassert|uncorrectable|reallocated|smart overall-health.*failed" "$_NS_ROOT"/shell/ipmitool_sensor_list.out "$_NS_ROOT"/shell/ipmitool_sel_elist.out "$_NS_ROOT"/shell/ipmitool_raw_AC_DC_PSU*.out "$_NS_ROOT"/shell/smartctl_*.out 2>/dev/null | grep -viE "0x00|no error|passed" | head -n 10)
                 if [ -n "$mpx_hw_bad" ]; then
                     echo -e "\e[31m[MPX Hardware / IPMI / SMART Alerts]:\e[0m"
                     echo "$mpx_hw_bad" | sed 's/^/  /'
@@ -935,20 +941,38 @@ nstriage() {
                 _step "8/9" "Checking SDX Xen reachability, IPMI & Dom0 RAID"
                 echo -e "\n\e[1m[!] 5. SDX XENSERVER & DOM0 HARDWARE / RAID CHECKS\e[0m"
                 echo "-----------------------------------------------------------------------"
-                if [ -s "$sroot/var/mps/mpsdb/xen.csv" ] && grep -qi ",false" "$sroot/var/mps/mpsdb/xen.csv" 2>/dev/null; then
-                    echo -e "\e[31m -> [CRITICAL]: xen.csv reports is_xen_reachable=false!\e[0m"
-                    SC_CRIT+=("SDX XenServer Dom0 marked unreachable in xen.csv")
+                if [ -s "$sroot/var/mps/mpsdb/xen.csv" ]; then
+                    local xen_unreach
+                    xen_unreach=$(awk -F',' '
+                        NR==1 { for(i=1;i<=NF;i++) { gsub(/\r|"/, "", $i); col[$i]=i }; next }
+                        {
+                            c = col["is_xen_reachable"]
+                            if (c > 0) {
+                                v = tolower($(c)); gsub(/\r|"[[:space:]]*/, "", v)
+                                if (v == "false" || v == "0" || v == "no") { print $0; exit }
+                            }
+                        }
+                    ' "$sroot/var/mps/mpsdb/xen.csv" 2>/dev/null)
+                    if [ -n "$xen_unreach" ]; then
+                        echo -e "\e[31m -> [CRITICAL]: xen.csv reports is_xen_reachable=false!\e[0m"
+                        SC_CRIT+=("SDX XenServer Dom0 marked unreachable in xen.csv")
+                    fi
                 fi
-                local xh_bad
-                xh_bad=$(grep -hiE 'fail|down|crit|degraded|error|false' "$sroot"/var/mps/mpsdb/xen_health_*.csv 2>/dev/null | head -n 6)
+                local xh_bad="" xh_f
+                for xh_f in "$sroot"/var/mps/mpsdb/xen_health_*.csv; do
+                    [ -s "$xh_f" ] || continue
+                    local xh_h
+                    xh_h=$(awk 'NR>1' "$xh_f" 2>/dev/null | grep -iE 'fail|down|crit|degraded|error' | head -n 4)
+                    [ -n "$xh_h" ] && xh_bad="${xh_bad}${xh_bad:+\n}$(basename "$xh_f"): $xh_h"
+                done
                 if [ -n "$xh_bad" ]; then
                     echo -e "\e[31m[SDX Xen Health Alerts]:\e[0m"
-                    echo "$xh_bad" | sed 's/^/  /'
+                    printf '%b\n' "$xh_bad" | head -n 8 | sed 's/^/  /'
                     SC_CRIT+=("SDX xen_health_*.csv degraded/failed alerts (run 'mpshealth')")
                 fi
                 if [ -s "$sroot/var/mps/system_health/ipmi_sensor_list.txt" ]; then
                     local sdx_ipmi
-                    sdx_ipmi=$(grep -iE 'cr|nr|fault|fail|critical' "$sroot/var/mps/system_health/ipmi_sensor_list.txt" 2>/dev/null | head -n 6)
+                    sdx_ipmi=$(grep -iE '\|[[:space:]]*(cr|nc|nr)[[:space:]]*\||fault|fail|critical|non-recoverable|degraded' "$sroot/var/mps/system_health/ipmi_sensor_list.txt" 2>/dev/null | head -n 6)
                     if [ -n "$sdx_ipmi" ]; then
                         echo -e "\e[31m[SDX IPMI Sensor Alerts]:\e[0m"
                         echo "$sdx_ipmi" | sed 's/^/  /'
@@ -1017,6 +1041,7 @@ nstriage() {
         fi
     fi
 
+    unset -f _step
     if [ "$SILENT_END" -eq 0 ]; then
         local elapsed=$((SECONDS - t_start))
         printf '\a\033[32m[DONE]\033[0m nstriage completed in %ss | Reports in: %s\n' "$elapsed" "$OUTDIR"
@@ -1163,7 +1188,7 @@ _nsdeep_run_node() {
         echo "Generated At : $(date '+%Y-%m-%d %H:%M:%S %Z')"
     } > "$log_meta"
 
-    # Helper: run newest-first zgrep across 1..N base log names in a dir, pipe into _ns_smart_dedup
+    # Helper: select newest max_rot files per base (or dated glob), then scan oldest->newest chronologically with LC_ALL=C
     _log_dedup_section() {
         local title="$1"
         local ldir="$2"
@@ -1176,21 +1201,36 @@ _nsdeep_run_node() {
         printf '%d|%s\n' "$cur_line" "$title" >> "$log_toc"
 
         local files=() b f
+        local seen_f="|"
         for b in "${bases[@]}"; do
-            while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(_ns_list_rotated_logs "$ldir" "$b" "$max_rot")
+            local batch=()
+            case "$b" in
+                *"*"*)
+                    while IFS= read -r f; do [ -n "$f" ] && batch+=("$f"); done < <(_ns_list_dated_logs "$ldir" "$b" "$((max_rot + 1))")
+                    ;;
+                *)
+                    while IFS= read -r f; do [ -n "$f" ] && batch+=("$f"); done < <(_ns_list_rotated_logs "$ldir" "$b" "$max_rot")
+                    ;;
+            esac
+            local bi=$(( ${#batch[@]} - 1 ))
+            while [ "$bi" -ge 0 ]; do
+                f="${batch[$bi]}"
+                case "$seen_f" in *"|$f|"*) ;; *) seen_f="${seen_f}${f}|"; files+=("$f") ;; esac
+                bi=$((bi - 1))
+            done
         done
 
         {
             echo "================================================================================"
             echo ">>> LOG SECTION: $title"
-            echo "    Files Scanned (newest-first): ${#files[@]}"
+            echo "    Files Scanned (newest ceiling, chronological order): ${#files[@]}"
             echo "================================================================================"
             if [ ${#files[@]} -eq 0 ]; then
                 echo " -> No matching log files found in $ldir."
             elif [ -n "$exclude_pat" ]; then
-                zgrep -HinE -- "$pattern" "${files[@]}" 2>/dev/null | grep -ivE -- "$exclude_pat" | _ns_strip_ansi | _ns_smart_dedup "$max_raw" "$max_out"
+                LC_ALL=C zgrep -HinE -- "$pattern" "${files[@]}" 2>/dev/null | LC_ALL=C grep -ivE -- "$exclude_pat" | _ns_strip_ansi | _ns_smart_dedup "$max_raw" "$max_out"
             else
-                zgrep -HinE -- "$pattern" "${files[@]}" 2>/dev/null | _ns_strip_ansi | _ns_smart_dedup "$max_raw" "$max_out"
+                LC_ALL=C zgrep -HinE -- "$pattern" "${files[@]}" 2>/dev/null | _ns_strip_ansi | _ns_smart_dedup "$max_raw" "$max_out"
             fi
             echo ""
         } >> "$log_body"
@@ -1200,7 +1240,7 @@ _nsdeep_run_node() {
         local vld="$_NS_ROOT/var/log"
         _log_dedup_section "APPFW & BOT BLOCKS (ns.log*)" "$vld" "APPFW_[A-Z_]+|BOT_[A-Z_]+" "" "ns.log"
         _log_dedup_section "AAA / SAML / LDAP / LOGIN / EPA (ns.log*)" "$vld" "LOGIN_FAILED|SAML|LDAP|EPA_FAIL|AAA" "CMD_EXECUTED" "ns.log"
-        _log_dedup_section "SSLVPN / STA / ICA (ns.log* & nsvpn.log*)" "$vld" "sslvpn|STA ticket|ICA|LOGIN_FAILED" "CMD_EXECUTED" "ns.log" "nsvpn.log"
+        _log_dedup_section "SSLVPN / STA / ICA (ns.log* & nsvpn.log*)" "$vld" "sslvpn|STA ticket|ICA|VPN_|LOGIN_FAILED" "CMD_EXECUTED" "ns.log" "nsvpn.log"
         _log_dedup_section "MONITOR & SERVICE FLAPS (notice.log*)" "$vld" "(DOWN|UP).*(monitor|service|server)|(monitor|service|server).*(DOWN|UP)" "" "notice.log"
         _log_dedup_section "HTTP 5xx ERRORS (httperror*.log*)" "$vld" " 5[0-9]{2} " "" "httperror.log" "httperror-vpn.log"
         _log_dedup_section "NITRO API ERRORS (nitro.log*)" "$vld" '"severity":[[:space:]]*"ERROR"|"errorcode":|fail|error' "" "nitro.log"
@@ -1210,15 +1250,16 @@ _nsdeep_run_node() {
         local vld="$sroot/var/log"
         if [ "$BTYPE" = "ADM_AGENT" ]; then
             _log_dedup_section "CLOUD AGENT ERRORS (mps_cloudagent.log*)" "$mld" "\[Error\]|\[FATAL\]|errorcode:|AgentMsgRouterClient|disconnect|proxy|ssl|tls|407|502|503" "" "mps_cloudagent.log"
-            _log_dedup_section "AGENT SELF-HEALING & REGISTRATION" "$mld" "error|fail|exception|crash|restart|timeout" "" "agent_self_healing.log" "register_agent_cloud.py.log" "agent_upgrade.log" "agent_diag.py.log"
+            _log_dedup_section "AGENT SELF-HEALING, TIME-SYNC & REGISTRATION" "$mld" "error|fail|exception|crash|restart|timeout|skew|drift" "" "agent_self_healing.log" "register_agent_cloud.py.log" "agent_upgrade.log" "agent_diag*.log*" "agent_time_sync*.log*"
         fi
         _log_dedup_section "SDC ERRORS (var/sdc/log/sdc.log*)" "$sroot/var/sdc/log" "\[ERROR\]|\[CRITICAL\]|Exception|Traceback|fail" "" "sdc.log"
-        _log_dedup_section "TELEMETRY & FORWARDERS (nstelemetry.log*, tlmy_*)" "$mld" "ERROR|FATAL|Traceback|fail|407|401|403|502|503|proxy|ssl|tls|timeout" "" "nstelemetry.log" "tlmy_forwarder.py.log" "console_tlmy_download.py.log" "service_tlmy_diagnostics.py.log"
+        _log_dedup_section "TELEMETRY & FORWARDERS (nstelemetry.log*, tlmy_*)" "$mld" "ERROR|FATAL|Traceback|fail|407|401|403|502|503|proxy|ssl|tls|timeout" "" "nstelemetry.log" "tlmy_forwarder.py.log" "tlmy_insights_forwarder.py.log" "console_tlmy_download.py.log" "service_tlmy_diagnostics.py.log"
         _log_dedup_section "INVENTORY, SERVICE & EVENT ERRORS" "$mld" "ERROR|FATAL|Traceback|401|403|timeout|refused" "" "mps_inventory.log" "mps_service.log" "mps_event.log"
-        _log_dedup_section "DATABASE / PGXL / POSTGRES ERRORS" "$mld" "FATAL|PANIC|ERROR|connection slots|corrupt|No space left|deadlock" "" "pgxl_node_client.py.log" "pg_ctl.log" "DbCorruptionCheck.log"
-        _log_dedup_section "LICENSING / LAS / PRODLIC ERRORS" "$mld" "error|fail|grace|expired|denied|entitlement|timeout" "" "cc_on_prem_las.log" "cloud_connect_diagnostics.py.log" "mps_cloudconnect.log" "license.log"
-        _log_dedup_section "CVE & ADVISORIES (cve_*.log*)" "$mld" "CVE-|vulnerable|error|fail" "" "cve_version_check.log" "cve_upgrade.log"
-        _log_dedup_section "SYSTEM MESSAGES (var/log/messages* & ProdlicSDK)" "$vld" "error|fail|panic|core dumped|capacity|grace" "" "messages" "ProdlicSDK.log" "license.log"
+        _log_dedup_section "APPFLOW DECODER & ANALYTICS (mps_af*)" "$mld" "ERROR|FATAL|drop|overflow|queue full|fail" "" "mps_afdecoder.log" "mps_afanalytics.log"
+        _log_dedup_section "DATABASE / PGXL / POSTGRES ERRORS" "$mld" "FATAL|PANIC|ERROR|connection slots|corrupt|No space left|deadlock" "" "postgresql-*.log*" "pgxl_node_client*.log*" "pg_ctl.log" "DbCorruptionCheck.log"
+        _log_dedup_section "LICENSING / LAS / PRODLIC ERRORS" "$mld" "error|fail|grace|expired|denied|entitlement|timeout" "" "cc_on_prem_las.log" "cloud_connect_diagnostics*.log*" "mps_cloudconnect.log" "license*.log*"
+        _log_dedup_section "CVE & ADVISORIES (cve_*.log*)" "$mld" "CVE-|vulnerable|error|fail" "" "cve_version_check.log*" "cve_upgrade.log*"
+        _log_dedup_section "SYSTEM MESSAGES (var/log/messages* & ProdlicSDK)" "$vld" "error|fail|panic|core dumped|capacity|grace" "" "messages" "ProdlicSDK*.log*" "license.log"
     fi
 
     # Optional -t "<timestamp>" Cross-Log Incident Slice
@@ -1249,6 +1290,7 @@ _nsdeep_run_node() {
         printf " DONE (%ds)\n" "$((SECONDS - s5))"
     fi
 
+    unset -f _inv_add _log_dedup_section
     echo -e "  \e[32m[NODE COMPLETE]\e[0m Finished $BNAME in $((SECONDS - t0))s -> $OUTDIR"
 }
 
@@ -1394,11 +1436,13 @@ nsdeep() {
         fi
     fi
 
+    # Pin all node dossiers into the same case-root *_triage folder (even for non-numeric folder names)
+    local force_case_root="$PWD"
     local run_cnt=0 sidx
     for sidx in "${selected_idx[@]}"; do
         local target_p="${bpaths[$sidx]}"
         # Isolated subshell per bundle so globals never bleed between nodes
-        ( cd "$target_p" && _nsdeep_run_node "$QUICK_MODE" "$TIME_SLICE" )
+        ( export _NS_FORCE_CASE_DIR="$force_case_root"; cd "$target_p" && _nsdeep_run_node "$QUICK_MODE" "$TIME_SLICE" )
         run_cnt=$((run_cnt + 1))
     done
 

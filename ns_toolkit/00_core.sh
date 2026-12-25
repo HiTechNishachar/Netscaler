@@ -11,6 +11,14 @@ _ns_tty() {
     fi
 }
 
+# Centralized ANSI & OSC escape stripper (FreeBSD BSD sed + non-UTF-8 byte safe)
+_ns_strip_ansi() {
+    local esc bel
+    esc=$(printf '\033')
+    bel=$(printf '\007')
+    LC_ALL=C sed -e "s/${esc}\[[0-9;?]*[a-zA-Z]//g" -e "s/${esc}\][^${bel}]*${bel}//g" | tr -d '\r'
+}
+
 # --------------------------------------------------------------------
 # 1. GLOBAL BUNDLE & OUTPUT CONTEXT STATE
 # --------------------------------------------------------------------
@@ -129,7 +137,7 @@ alert() {
 
 # Smart 500-line pager: prints directly if <= 500 lines OR if 'rec' is active; opens less only if > 500 lines
 _nspage() {
-    if [ "${_NS_REC_ACTIVE:-0}" = "1" ]; then
+    if [ "${_NS_REC_ACTIVE:-0}" = "1" ] || [ ! -t 1 ]; then
         local first_line
         if IFS= read -r first_line; then
             printf '%s\n' "$first_line"
@@ -165,12 +173,7 @@ _nspage() {
 # 3. 5-WAY BUNDLE AUTO-DETECTION ENGINE (SDX -> AGENT -> ADM -> BLX -> ADC)
 # --------------------------------------------------------------------
 _ns_has_glob() {
-    local pattern="$1"
-    local f
-    for f in $pattern; do
-        [ -e "$f" ] && return 0
-    done
-    return 1
+    compgen -G "$1" >/dev/null 2>&1
 }
 
 _ns_detect_type() {
@@ -411,6 +414,7 @@ _ns_case_triage_dir() {
     bname=$(basename "$root")
 
     # 1. Extract numeric case number from path (e.g., /upload/ftp/101963844/...)
+    #    If nsdeep launched from a non-numeric case root, _NS_FORCE_CASE_DIR pins all nodes together.
     local case_dir="" case_num=""
     local cur="$root"
     while [ -n "$cur" ] && [ "$cur" != "/" ]; do
@@ -424,8 +428,13 @@ _ns_case_triage_dir() {
     done
 
     if [ -z "$case_num" ]; then
-        case_dir=$(dirname "$root")
-        case_num=$(echo "$bname" | sed 's/[^A-Za-z0-9._-]/_/g')
+        if [ -n "${_NS_FORCE_CASE_DIR:-}" ] && [ -d "${_NS_FORCE_CASE_DIR}" ]; then
+            case_dir="$_NS_FORCE_CASE_DIR"
+            case_num=$(basename "$case_dir" | sed 's/[^A-Za-z0-9._-]/_/g')
+        else
+            case_dir=$(dirname "$root")
+            case_num=$(echo "$bname" | sed 's/[^A-Za-z0-9._-]/_/g')
+        fi
     fi
 
     # 2. Determine normalized role prefix (P-, S-, BLX-, SDX-, Console-, Agent-)
@@ -576,9 +585,17 @@ _ns_get_tz() {
             [ -n "$tz_str" ] && tz_src="showtech_info.out"
         fi
     fi
-    if [ -z "$tz_str" ] && [ -n "$_NS_SHOWCMDS" ] && [ -r "$_NS_SHOWCMDS" ]; then
-        tz_str=$(grep -iE '(Local|Current) time:|System Time:' "$_NS_SHOWCMDS" 2>/dev/null | head -n 1 | tr -d '\r' | xargs)
-        [ -n "$tz_str" ] && tz_src="showcmds.txt"
+    if [ -z "$tz_str" ]; then
+        local local_showcmds=""
+        if [ "$target" = "$_NS_ROOT" ] && [ -n "$_NS_SHOWCMDS" ] && [ -r "$_NS_SHOWCMDS" ]; then
+            local_showcmds="$_NS_SHOWCMDS"
+        else
+            local_showcmds=$(find "$search_root" -maxdepth 3 -type f \( -name "showcmds.txt" -o -name "nsout" \) 2>/dev/null | head -n 1)
+        fi
+        if [ -n "$local_showcmds" ] && [ -r "$local_showcmds" ]; then
+            tz_str=$(grep -iE '(Local|Current) time:|System Time:' "$local_showcmds" 2>/dev/null | head -n 1 | tr -d '\r' | xargs)
+            [ -n "$tz_str" ] && tz_src="showcmds.txt"
+        fi
     fi
 
     # Tier 3: Infer local-vs-GMT offset from var/log/ns.log
@@ -655,12 +672,31 @@ _ns_list_rotated_logs() {
 
     [ -f "$dir/$base" ] && printf '%s\n' "$dir/$base"
 
-    local n=0
-    while [ "$n" -lt "$max_rot" ]; do
-        [ -f "$dir/$base.$n" ]    && printf '%s\n' "$dir/$base.$n"
-        [ -f "$dir/$base.$n.gz" ] && printf '%s\n' "$dir/$base.$n.gz"
+    # Count found rotated generations (handles both BSD newsyslog starting at .0 and Python RotatingFileHandler starting at .1)
+    local n=0 found=0 max_idx=$((max_rot + 2))
+    while [ "$n" -le "$max_idx" ] && [ "$found" -lt "$max_rot" ]; do
+        local hit=0
+        if [ -f "$dir/$base.$n" ]; then
+            printf '%s\n' "$dir/$base.$n"
+            hit=1
+        fi
+        if [ -f "$dir/$base.$n.gz" ]; then
+            printf '%s\n' "$dir/$base.$n.gz"
+            hit=1
+        fi
+        [ "$hit" -eq 1 ] && found=$((found + 1))
         n=$((n + 1))
     done
+}
+
+# Glob-aware newest-first log walker for dated/numbered logs (e.g., postgresql-*.log*, cve_upgrade.log*, ProdlicSDK*.log*)
+_ns_list_dated_logs() {
+    local dir="$1"
+    local glob_pat="$2"
+    local max_files="${3:-6}"
+    [ -d "$dir" ] || return 0
+
+    find "$dir" -maxdepth 1 -type f -name "$glob_pat" 2>/dev/null | sort -r | head -n "$max_files"
 }
 
 # --------------------------------------------------------------------
@@ -671,7 +707,7 @@ _ns_smart_dedup() {
     local max_raw="${1:-50000}"
     local max_out="${2:-1000}"
 
-    awk -v max_raw="$max_raw" -v max_out="$max_out" '
+    LC_ALL=C awk -v max_raw="$max_raw" -v max_out="$max_out" '
     function extract_ts(s) {
         if (match(s, /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {
             return substr(s, RSTART, RLENGTH)
@@ -717,6 +753,13 @@ _ns_smart_dedup() {
             exit
         }
         gsub(/\r/, "")
+        # Shorten absolute zgrep file paths (/upload/ftp/.../var/log/ns.log:12:) to basename:lineno: (ns.log:12:)
+        if (match($0, /^\/[^ :]+:[0-9]+:/)) {
+            pfx = substr($0, 1, RLENGTH)
+            rest = substr($0, RLENGTH + 1)
+            sub(/^.*\//, "", pfx)
+            $0 = pfx rest
+        }
         ts = extract_ts($0)
         sig = normalize($0)
 
@@ -971,10 +1014,7 @@ rec() {
 
     _NS_REC_ACTIVE=1 _NS_REC_ROOT="$target_root" _NS_REC_FILE="$final_log" _NS_REC_LAST_TS="$(date +%s)" script -q "$raw_tmp" "$SHELL"
 
-    local esc bel
-    esc=$(printf '\033')
-    bel=$(printf '\007')
-    sed -e "s/${esc}\[[0-9;]*[a-zA-Z]//g" -e "s/${esc}\][^${bel}]*${bel}//g" "$raw_tmp" 2>/dev/null | tr -d '\r' >> "$final_log"
+    _ns_strip_ansi < "$raw_tmp" 2>/dev/null >> "$final_log"
     rm -f "$raw_tmp"
 
     {

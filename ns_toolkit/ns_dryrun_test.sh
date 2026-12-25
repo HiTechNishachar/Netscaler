@@ -315,6 +315,183 @@ SKIP=0
         PASS=$((PASS + 1))
     fi
 
+    echo -e "\n=== [PHASE 9: ADVERSARIAL NEGATIVE & REGRESSION ASSERTIONS] ==="
+    ADV_DIR="$TMP_BASE/customer_alpha"
+    mkdir -p "$ADV_DIR"
+
+    H_MPX="$ADV_DIR/collector_P_10.20.1.10_25Dec2026_10_00"
+    mkdir -p "$H_MPX"/{nsconfig,shell,var/log,var/nslog}
+    printf "#NS14.1 Build 66.62\nset ns config -IPAddress 10.20.1.10 -netmask 255.255.255.0\nset ssl vserver vs1 -tls12 ENABLED\n" > "$H_MPX/nsconfig/ns.conf"
+    printf "#NS14.1 Build 66.62\nset ns config -IPAddress 10.20.1.10 -netmask 255.255.255.0\nset ssl vserver vs1 -tls12 DISABLED -ssl3 ENABLED\n" > "$H_MPX/shell/ns_running_config.conf"
+    cat << 'EOF' > "$H_MPX/shell/ipmitool_sensor_list.out"
+CPU_Current      | 12.500     | Amps       | ok    | na | na | na | na | na | na
+Fan_Control_1    | 6500.000   | RPM        | ok    | na | na | na | na | na | na
+Inlet_Temp       | 24.000     | degrees C  | ok    | na | na | na | na | na | na
+PSU1_Status      | 0x01       | discrete   | 0x0100| na | na | na | na | na | na
+EOF
+    cat << 'EOF' > "$H_MPX/shell/showcmds.txt"
+exec: show ns info
+    Last Config Changed Time: Fri Dec 25 10:05:00 2026
+    Last Config Saved Time: Fri Dec 25 09:00:00 2026
+    Local time: Fri Dec 25 10:10:00 CST 2026
+exec: show ssl certKey
+1)  Name: Healthy_Unindented_Done_Cert
+    Status: Valid, Days to expiration: 180
+Done
+exec: show some other command
+    Status: Expired, Days to expiration: -99
+EOF
+    printf "Dec 25 09:00:00 ns APPFW_STARTURL BLOCKED\n" > "$H_MPX/var/log/ns.log.0"
+    printf "Dec 25 10:00:00 ns APPFW_STARTURL BLOCKED\n" > "$H_MPX/var/log/ns.log"
+
+    H_SDX="$ADV_DIR/SDX_10.20.1.30_25Dec2026_10_00_00"
+    H_SVM="$H_SDX/SDX/Management_Service_10.20.1.30__25Dec2026_10_00_00"
+    mkdir -p "$H_SVM"/{shell,var/mps/log,var/mps/mpsdb,var/mps/system_health,var/log}
+    echo "ok" > "$H_SVM/var/mps/log/initsvm.log"
+    printf "id,edition,version_long,build_number,is_xen_security_supported,is_xen_reachable\n1,SDX,XS8.2,1234,false,true\n" > "$H_SVM/var/mps/mpsdb/xen.csv"
+    printf "id,error_count,is_failed,status\n1,0,false,OK\n" > "$H_SVM/var/mps/mpsdb/xen_health_disk.csv"
+    printf "Fan_Control | 6000 | RPM | ok\nDiscrete_Power | 0x01 | discrete | ok\n" > "$H_SVM/var/mps/system_health/ipmi_sensor_list.txt"
+    echo "Fri Dec 25 10:00:00 UTC 2026" > "$H_SVM/shell/date.out"
+
+    H_AGT="$ADV_DIR/NetScaler_ADM_Agent_cloud_10.20.1.50_25Dec2026_10_00_00"
+    mkdir -p "$H_AGT"/{mps,mpsconfig/.lmp,shell,var/mps/log,var/sdc/log}
+    echo "14.1" > "$H_AGT/mps/version.conf"
+    touch "$H_AGT/mpsconfig/.lmp/agent"
+    echo "2026-12-25T16:10:00Z [Error] [Main] trace-id=111 span-id=222 AgentMsgRouterClient::send: Message Router URL is empty" > "$H_AGT/var/mps/log/mps_cloudagent.log"
+    echo "2026-12-25 16:00:00 ERROR python rotated log hit" | gzip -c > "$H_AGT/var/mps/log/console_tlmy_download.py.log.1.gz"
+    echo "2026-12-25 16:05:00 ERROR appflow decoder drop" > "$H_AGT/var/mps/log/mps_afdecoder.log"
+
+    H_ADM="$ADV_DIR/NetScaler_Console_10.20.1.40_14.1_25Dec2026.mps"
+    mkdir -p "$H_ADM"/{mps,shell,var/mps/log,var/mps/mpsdb}
+    echo "14.1" > "$H_ADM/mps/version.conf"
+    echo "-- sql" > "$H_ADM/var/mps/adm_db_schema_dump.sql"
+    echo "2026-10-05 00:00:01 FATAL remaining connection slots reserved" | gzip -c > "$H_ADM/var/mps/log/postgresql-2026-10-05_000000.log.gz"
+    echo "2026-09-27 17:41:00 ERROR CVE-2025-7777 upgrade check failed" > "$H_ADM/var/mps/log/cve_upgrade.log.2026-09-27_17-41"
+    echo "Fri Dec 25 16:00:00 UTC 2026" > "$H_ADM/shell/date.out"
+
+    H_BLX="$ADV_DIR/collector_P_10.20.1.20_25Dec2026_10_00"
+    mkdir -p "$H_BLX"/{etc/blx,nsconfig,shell,var/log}
+    echo "worker-processes: 2" > "$H_BLX/etc/blx/blx.conf"
+    echo "#BLX14.1 Build 66.62" > "$H_BLX/nsconfig/ns.conf"
+    printf "KiB Mem :  2097152 total,   500000 free,  1597152 used\n" > "$H_BLX/shell/top-b.out"
+    echo "Fri Dec 25 10:00:00 UTC 2026" > "$H_BLX/shell/date.out"
+
+    SP_ADM="$TMP_BASE/Case With Spaces/Console Bundle"
+    mkdir -p "$SP_ADM"/{mps,var/mps/log,var/mps/mpsdb}
+    echo "14.1" > "$SP_ADM/mps/version.conf"
+    echo "console" > "$SP_ADM/var/mps/log/admsysinfo_console.log"
+    printf "ip\n10.1.1.1\n" > "$SP_ADM/var/mps/mpsdb/ns.csv"
+
+    out_hmpx=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$H_MPX' && nstriage -q" </dev/null 2>&1)
+    if echo "$out_hmpx" | grep -q "MPX Hardware / IPMI / PSU / SMART anomaly"; then
+        echo "[FAIL] [ADV-MPX-IPMI] Healthy MPX triggered false [CRITICAL] IPMI alert!"
+        FAIL=$((FAIL + 1))
+    else
+        echo "[PASS] [ADV-MPX-IPMI] Healthy MPX IPMI sensors produced zero false alerts."
+        PASS=$((PASS + 1))
+    fi
+
+    out_hsdx=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$H_SDX' && nstriage -q" </dev/null 2>&1)
+    if echo "$out_hsdx" | grep -qE "is_xen_reachable=false|xen_health_\*\.csv degraded|SDX IPMI hardware sensor"; then
+        echo "[FAIL] [ADV-SDX-HEALTHY] Healthy SDX triggered false [CRITICAL] alert!"
+        FAIL=$((FAIL + 1))
+    else
+        echo "[PASS] [ADV-SDX-HEALTHY] Healthy SDX (xen.csv, xen_health, IPMI) produced zero false alerts."
+        PASS=$((PASS + 1))
+    fi
+
+    bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$H_MPX' && nsdiff -q >/dev/null" </dev/null 2>/dev/null
+    if [ $? -eq 2 ]; then
+        echo "[PASS] [ADV-NSDIFF-PARAM] nsdiff -q flagged real unsaved parameter change (rc=2)."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-NSDIFF-PARAM] nsdiff -q missed real unsaved parameter change!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    out_cert=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$H_MPX' && nscerts" </dev/null 2>&1)
+    if echo "$out_cert" | grep -q "\[EXPIRED\]"; then
+        echo "[FAIL] [ADV-NSCERTS-DONE] nscerts bled past unindented Done into later section!"
+        FAIL=$((FAIL + 1))
+    else
+        echo "[PASS] [ADV-NSCERTS-DONE] nscerts stopped cleanly at unindented Done."
+        PASS=$((PASS + 1))
+    fi
+
+    out_tz=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$H_MPX' && nsctx >/dev/null && cd '$ADV_DIR' && nsmatch" </dev/null 2>&1)
+    if echo "$out_tz" | grep -A 1 "NetScaler_ADM_Agent_cloud_10.20.1.50" | grep -q "showcmds.txt"; then
+        echo "[FAIL] [ADV-NSMATCH-TZ] ADC showcmds.txt TZ leaked onto Agent bundle!"
+        FAIL=$((FAIL + 1))
+    else
+        echo "[PASS] [ADV-NSMATCH-TZ] Agent TZ cleanly isolated from ADC _NS_SHOWCMDS."
+        PASS=$((PASS + 1))
+    fi
+
+    sp_type=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; _ns_detect_type '$SP_ADM'" </dev/null 2>/dev/null | tail -n 1)
+    if [ "$sp_type" = "ADM" ]; then
+        echo "[PASS] [ADV-SPACES-GLOB] Path with spaces detected cleanly as ADM."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-SPACES-GLOB] Path with spaces misclassified as '$sp_type' (expected ADM)!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    out_blx=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$H_BLX' && nstriage -q" </dev/null 2>&1)
+    if echo "$out_blx" | grep -q "Low BLX Linux host RAM (2048 MiB)"; then
+        echo "[PASS] [ADV-BLX-KIB] BLX KiB Mem (2097152 KiB -> 2048 MiB) flagged low RAM."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-BLX-KIB] BLX KiB Mem low-RAM check failed!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$ADV_DIR' && nsdeep -a -q" </dev/null >/dev/null 2>&1
+    if [ -f "$ADV_DIR/customer_alpha_triage/00_cross_bundle_match.txt" ] && [ -d "$ADV_DIR/customer_alpha_triage/Console-10.20.1.40-25Dec2026" ] && [ -d "$ADV_DIR/customer_alpha_triage/Agent-10.20.1.50-25Dec2026_10_00_00" ]; then
+        echo "[PASS] [ADV-NONNUMERIC-ROUTE] Non-numeric case root routed all nodes + 00_cross_bundle_match.txt into customer_alpha_triage/."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-NONNUMERIC-ROUTE] Non-numeric case root scattered triage folders!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    adm_log04="$ADV_DIR/customer_alpha_triage/Console-10.20.1.40-25Dec2026/04_recent_logs.txt"
+    agt_log04="$ADV_DIR/customer_alpha_triage/Agent-10.20.1.50-25Dec2026_10_00_00/04_recent_logs.txt"
+    mpx_log04="$ADV_DIR/customer_alpha_triage/P-10.20.1.10-25Dec2026_10_00/04_recent_logs.txt"
+    if grep -q "remaining connection slots" "$adm_log04" 2>/dev/null && grep -q "CVE-2025-7777" "$adm_log04" 2>/dev/null && grep -q "python rotated log hit" "$agt_log04" 2>/dev/null && grep -q "appflow decoder drop" "$agt_log04" 2>/dev/null; then
+        echo "[PASS] [ADV-DATED-PY-AF-LOGS] 04_recent_logs.txt captured dated postgres, cve_upgrade, .1.gz Python & AppFlow logs."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-DATED-PY-AF-LOGS] 04_recent_logs.txt missed dated postgres, cve_upgrade, .1.gz Python, or AppFlow logs!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    mpx_appfw_sec=$(awk '/>>> LOG SECTION: APPFW/,/>>> LOG SECTION: AAA/' "$mpx_log04" 2>/dev/null)
+    if echo "$mpx_appfw_sec" | grep -q "Dec 25 09:00:00 -> Dec 25 10:00:00" && echo "$mpx_appfw_sec" | grep -q "ns.log.0:1:" && ! echo "$mpx_appfw_sec" | grep -q "$ADV_DIR"; then
+        echo "[PASS] [ADV-DEDUP-CHRONO] 04_recent_logs.txt timestamps flow chronologically (09:00 -> 10:00) with short basename:lineno:."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-DEDUP-CHRONO] 04_recent_logs.txt timestamp order inverted or full abs path leaked!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    pipe_cnt=$(bash -i -c "unset _NS_REC_ACTIVE; _NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; seq 1 600 | _nspage" </dev/null 2>/dev/null | wc -l | tr -d ' ')
+    if [ "$pipe_cnt" = "600" ]; then
+        echo "[PASS] [ADV-NSPAGE-PIPE] _nspage bypassed less on piped 600-line non-TTY output."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-NSPAGE-PIPE] _nspage failed on piped 600-line output (got $pipe_cnt lines)!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    leaked=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; nsusage workflow >/dev/null; cd '$H_MPX' && nstriage -q >/dev/null && nscerts >/dev/null && nsdiff -q >/dev/null; for fn in _step _inv_add _log_dedup_section _nsu_workflow _nsdiff_classify _show_chain_and_bindings _nsmatch_render; do type \$fn >/dev/null 2>&1 && echo \$fn; done" </dev/null 2>/dev/null)
+    if [ -z "$leaked" ]; then
+        echo "[PASS] [ADV-NO-LEAK] Zero inner helper functions leaked into global interactive shell."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [ADV-NO-LEAK] Leaked inner helper function(s): $leaked"
+        FAIL=$((FAIL + 1))
+    fi
+
     echo -e "\n================================================================================"
     echo "DRY-RUN SUMMARY: PASS=$PASS | FAIL=$FAIL | SKIP=$SKIP"
     echo "================================================================================"
