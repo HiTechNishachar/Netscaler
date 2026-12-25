@@ -23,7 +23,7 @@ _ns_telemetry_verdict() {
     # ADC/BLX CallHome check if not MPS
     if [ "$_NS_TYPE" = "ADC" ] || [ "$_NS_TYPE" = "BLX" ]; then
         if [ -r "$root/var/log/callhome.log" ]; then
-            if grep -viE '\[Debug\]|"errorcode":[[:space:]]*0|error_code:[[:space:]]*0' "$root/var/log/callhome.log" 2>/dev/null | grep -qiE "(^|[^0-9])407([^0-9]|$)|proxy|ssl.*err|tls.*err|certificate|handshake"; then
+            if grep -viE '\[Debug\]|"errorcode":[[:space:]]*0|error_code:[[:space:]]*0' "$root/var/log/callhome.log" 2>/dev/null | grep -qiE " 407 |proxy|ssl.*err|tls.*err|certificate|handshake"; then
                 echo "PROXY-TLS BLOCKED|CallHome proxy/TLS error in var/log/callhome.log"
             elif grep -viE '\[Debug\]|"errorcode":[[:space:]]*0|error_code:[[:space:]]*0' "$root/var/log/callhome.log" 2>/dev/null | grep -qiE "error|fail|timeout|refused"; then
                 echo "FAILING|CallHome upload/connection errors in var/log/callhome.log"
@@ -57,10 +57,10 @@ _ns_telemetry_verdict() {
         return 0
     fi
 
-    local tv_noise='\[Debug\]|NITRORESP.*"errorcode":[[:space:]]*0|"severity":[[:space:]]*"NONE"|event_failureobj|error_code:[[:space:]]*0|isSSLError[[:space:]]*:[[:space:]]*false'
-    if LC_ALL=C zgrep -hiE "(^|[^0-9])407([^0-9]|$)|proxy authentication|proxy.*error|502 Bad Gateway|503 Service|ssl.*error|certificate verify failed|tls.*handshake|x509" "${tlogs[@]}" 2>/dev/null | LC_ALL=C grep -viE "$tv_noise" | grep -q .; then
+    local tv_noise='\[Debug\]|"errorcode":[[:space:]]*0|"severity":[[:space:]]*"NONE"|event_failureobj|error_code:[[:space:]]*0|isSSLError[[:space:]]*:[[:space:]]*false'
+    if LC_ALL=C zgrep -hiE " 407 |proxy authentication|proxy.*error|502 Bad Gateway|503 Service|ssl.*error|certificate verify failed|tls.*handshake|x509" "${tlogs[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE "$tv_noise" | grep -q .; then
         echo "PROXY-TLS BLOCKED|Proxy/TLS/cert failure detected in telemetry logs (run 'mpstelem')"
-    elif LC_ALL=C zgrep -hiE "ERROR|FATAL|Traceback|upload.*fail|connection refused|timed out|token.*invalid|(^|[^0-9])(401|403)([^0-9]|$)" "${tlogs[@]}" 2>/dev/null | LC_ALL=C grep -viE "$tv_noise" | grep -q .; then
+    elif LC_ALL=C zgrep -hiE "ERROR|FATAL|Traceback|upload.*fail|connection refused|timed out|token.*invalid| (401|403) " "${tlogs[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE "$tv_noise" | grep -q .; then
         echo "FAILING|Errors/upload failures found in telemetry logs (run 'mpstelem')"
     else
         echo "OK|No telemetry errors detected in recent logs"
@@ -253,7 +253,7 @@ mpshealth() {
                 while IFS= read -r d0f; do [ -n "$d0f" ] && d0_files+=("$d0f"); done < <(_ns_collect_logs "$_NS_DOM0_ROOT/var/log/openvswitch" 2 "ovs-vswitchd.log")
                 local dom0_errs=""
                 if [ ${#d0_files[@]} -gt 0 ]; then
-                    dom0_errs=$(LC_ALL=C zgrep -HinE "error|fatal|exception|crash|failed|timeout" "${d0_files[@]}" 2>/dev/null | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 12)
+                    dom0_errs=$(LC_ALL=C zgrep -HinE "error|fatal|exception|crash|failed|timeout" "${d0_files[@]}" 2>/dev/null | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 12)
                 fi
                 [ -n "$dom0_errs" ] && { echo "  [Recent Dom0 Log Errors (xensource/SMlog/OVS/Xen/LOM)]:"; echo "$dom0_errs" | sed 's/^/    /'; }
             fi
@@ -312,7 +312,7 @@ mpsagent() {
         while IFS= read -r tsf; do [ -n "$tsf" ] && ts_files+=("$tsf"); done < <(_ns_collect_logs "$logdir" 2 "agent_time_sync*.log*" "timesync.py.log")
         local ts_err=""
         if [ ${#ts_files[@]} -gt 0 ]; then
-            ts_err=$(LC_ALL=C zgrep -HinE "error|fail|skew|drift|refused|timeout" "${ts_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 6)
+            ts_err=$(LC_ALL=C zgrep -HinE "error|fail|skew|drift|refused|timeout" "${ts_files[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C sed 's|^/[^:]*/||' | LC_ALL=C cut -c1-350 | tail -n 6)
         fi
         _ns_spin_stop
         [ -n "$ts_err" ] && { echo "  [Time Sync Errors]:"; echo "$ts_err" | sed 's/^/    /'; }
@@ -326,7 +326,7 @@ mpsagent() {
         while IFS= read -r pf; do [ -n "$pf" ] && pfiles+=("$pf"); done < <(_ns_collect_logs "$mroot/var/log" 2 "messages")
         local proxy_hits=""
         if [ ${#pfiles[@]} -gt 0 ]; then
-            proxy_hits=$(LC_ALL=C zgrep -HinE "(^|[^0-9])407([^0-9]|$)|502 Bad|503 Service|proxy|ssl|tls|x509|certificate|handshake|disconnect|tunnel|Message Router URL is empty|heartbeat.*fail" "${pfiles[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|isSSLError[[:space:]]*:[[:space:]]*false|error_code:[[:space:]]*0' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 25)
+            proxy_hits=$(LC_ALL=C zgrep -HinE " 407 |502 Bad|503 Service|proxy|ssl|tls|x509|certificate|handshake|disconnect|tunnel|Message Router URL is empty|heartbeat.*fail" "${pfiles[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|isSSLError[[:space:]]*:[[:space:]]*false|error_code:[[:space:]]*0' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 25)
         fi
         _ns_spin_stop
         [ -n "$proxy_hits" ] && echo "$proxy_hits" | sed 's/^/  /' || echo "  -> No proxy/TLS/tunnel blockers matched."
@@ -338,7 +338,7 @@ mpsagent() {
         while IFS= read -r caf; do [ -n "$caf" ] && cafiles+=("$caf"); done < <(_ns_collect_logs "$logdir" 2 "mps_cloudagent.log")
         local ca_hits=""
         if [ ${#cafiles[@]} -gt 0 ]; then
-            ca_hits=$(LC_ALL=C zgrep -HinE "\[Error\]|\[FATAL\]|errorcode:|AgentMsgRouterClient|Empty value for Tenant" "${cafiles[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 25)
+            ca_hits=$(LC_ALL=C zgrep -HinE "\[Error\]|\[FATAL\]|errorcode:|AgentMsgRouterClient|Empty value for Tenant" "${cafiles[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | LC_ALL=C cut -c1-350 | tail -n 25)
         fi
         _ns_spin_stop
         [ -n "$ca_hits" ] && echo "$ca_hits" | sed 's/^/  /' || echo "  -> No errors found in mps_cloudagent.log*."
@@ -350,7 +350,7 @@ mpsagent() {
         while IFS= read -r axf; do [ -n "$axf" ] && aux_files+=("$axf"); done < <(_ns_collect_logs "$logdir" 2 "agent_self_healing.log" "agent_diag*.log*" "agent_upgrade.log")
         local aux_hits=""
         if [ ${#aux_files[@]} -gt 0 ]; then
-            aux_hits=$(LC_ALL=C zgrep -HinE "error|fail|restart|crash|timeout|exception|upgrade" "${aux_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 20)
+            aux_hits=$(LC_ALL=C zgrep -HinE "error|fail|restart|crash|timeout|exception|upgrade" "${aux_files[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | LC_ALL=C cut -c1-350 | tail -n 20)
         fi
         _ns_spin_stop
         [ -n "$aux_hits" ] && echo "$aux_hits" | sed 's/^/  /' || echo "  -> No self-healing/diag/upgrade errors found."
@@ -363,7 +363,7 @@ mpsagent() {
             while IFS= read -r sdf; do [ -n "$sdf" ] && sdc_files+=("$sdf"); done < <(_ns_collect_logs "$mroot/var/sdc/log" 2 "sdc.log")
             local sdc_hits=""
             if [ ${#sdc_files[@]} -gt 0 ]; then
-                sdc_hits=$(LC_ALL=C zgrep -HinE "\[ERROR\]|\[CRITICAL\]|Exception|Traceback|fail" "${sdc_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 20)
+                sdc_hits=$(LC_ALL=C zgrep -HinE "\[ERROR\]|\[CRITICAL\]|Exception|Traceback|fail" "${sdc_files[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | LC_ALL=C cut -c1-350 | tail -n 20)
             fi
             _ns_spin_stop
             [ -n "$sdc_hits" ] && echo "$sdc_hits" | sed 's/^/  /' || echo "  -> No errors found in sdc.log*."
@@ -421,7 +421,7 @@ mpstelem() {
             while IFS= read -r chf; do [ -n "$chf" ] && ch_files+=("$chf"); done < <(_ns_collect_logs "$mroot/var/log" 2 "callhome.log" "callhomedebug.log")
             local ch_hits=""
             if [ ${#ch_files[@]} -gt 0 ]; then
-                ch_hits=$(LC_ALL=C zgrep -HinE "error|fail|success|upload|proxy|ssl|tls|timeout|(^|[^0-9])(407|50[0-9])([^0-9]|$)" "${ch_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 30)
+                ch_hits=$(LC_ALL=C zgrep -HinE "error|fail|success|upload|proxy|ssl|tls|timeout| (407|50[0-9]) " "${ch_files[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | LC_ALL=C cut -c1-350 | tail -n 30)
             fi
             [ -n "$ch_hits" ] && echo "$ch_hits" | sed 's/^/  /' || echo "  -> No callhome log entries matched."
             echo ""
@@ -448,14 +448,14 @@ mpstelem() {
         echo -e "\n\e[1;36m[2. Last Success Events (newest logs)]:\e[0m"
         local succ_hits=""
         if [ ${#tfiles[@]} -gt 0 ]; then
-            succ_hits=$(LC_ALL=C zgrep -HinE "success|uploaded|completed|200 OK" "${tfiles[@]}" 2>/dev/null | LC_ALL=C grep -viE 'NITRORESP|\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 10)
+            succ_hits=$(LC_ALL=C zgrep -HinE "success|uploaded|completed|200 OK" "${tfiles[@]}" 2>/dev/null | LC_ALL=C grep -viE 'NITRORESP|\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 10)
         fi
         [ -n "$succ_hits" ] && echo "$succ_hits" | sed 's/^/  /' || echo "  -> No recent upload success lines found."
 
         echo -e "\n\e[1;36m[3. Telemetry Errors, Proxy/TLS Blockers & Collection Failures]:\e[0m"
         local err_hits=""
         if [ ${#tfiles[@]} -gt 0 ]; then
-            err_hits=$(LC_ALL=C zgrep -HinE "ERROR|FATAL|Traceback|fail|(^|[^0-9])(401|403|407|502|503)([^0-9]|$)|proxy|ssl|tls|certificate|timeout|refused|exception" "${tfiles[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|NITRORESP.*"errorcode":[[:space:]]*0|"severity":[[:space:]]*"NONE"|event_failureobj|error_code:[[:space:]]*0|isSSLError[[:space:]]*:[[:space:]]*false' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 30)
+            err_hits=$(LC_ALL=C zgrep -HinE "ERROR|FATAL|Traceback|fail| (401|403|407|502|503) |proxy|ssl|tls|certificate|timeout|refused|exception" "${tfiles[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|"errorcode":[[:space:]]*0|"severity":[[:space:]]*"NONE"|event_failureobj|error_code:[[:space:]]*0|isSSLError[[:space:]]*:[[:space:]]*false' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 30)
         fi
         [ -n "$err_hits" ] && echo "$err_hits" | sed 's/^/  /' || echo "  -> No telemetry errors found."
 
@@ -465,7 +465,7 @@ mpstelem() {
         while IFS= read -r lsf; do [ -n "$lsf" ] && ls_files+=("$lsf"); done < <(_ns_collect_logs "$mroot/var/ulflog" 2 "libulfd.log" "loggateway.log")
         local ls_hits=""
         if [ ${#ls_files[@]} -gt 0 ]; then
-            ls_hits=$(LC_ALL=C zgrep -HinE "error|fatal|crash|drop|fail|disconnect|overflow|queue full" "${ls_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|\[nsulf_fill_http_af_object\]|\[nsaf_add_summarized_data\]|servererrorpage\.aspx|AuthenticationServicesCore|error_code:[[:space:]]*0|vpn_ica_app_launch_failure_appflow' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 15)
+            ls_hits=$(LC_ALL=C zgrep -HinE "error|fatal|crash|drop|fail|disconnect|overflow|queue full" "${ls_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|\[nsulf_fill_http_af_object\]|\[nsaf_add_summarized_data\]|servererrorpage\.aspx|AuthenticationServicesCore|error_code:[[:space:]]*0|vpn_ica_app_launch_failure_appflow' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 15)
         fi
         [ -n "$ls_hits" ] && echo "$ls_hits" | sed 's/^/  /' || echo "  -> No Logstream/ULFD errors found."
         echo ""
@@ -530,7 +530,7 @@ mpsdb() {
         while IFS= read -r pf; do [ -n "$pf" ] && pg_files+=("$pf"); done < <(_ns_collect_logs "$logdir" 2 "postgresql-*.log*" "pgxl_node_client.py.log" "pg_ctl.log" "pgsql_cmd.py.log")
         local pg_hits=""
         if [ ${#pg_files[@]} -gt 0 ]; then
-            pg_hits=$(LC_ALL=C zgrep -HinE "FATAL|PANIC|ERROR|connection slots|too many clients|deadlock|out of memory|could not extend|replication|corrupt|No space left" "${pg_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 30)
+            pg_hits=$(LC_ALL=C zgrep -HinE "FATAL|PANIC|ERROR|connection slots|too many clients|deadlock|out of memory|could not extend|replication|corrupt|No space left" "${pg_files[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | LC_ALL=C cut -c1-350 | tail -n 30)
         fi
         [ -n "$pg_hits" ] && echo "$pg_hits" | sed 's/^/  /' || echo "  -> No PostgreSQL/PGXL errors found."
 
@@ -539,7 +539,7 @@ mpsdb() {
         while IFS= read -r rf; do [ -n "$rf" ] && r_files+=("$rf"); done < <(_ns_collect_logs "$logdir" 2 "db_log_purge.py.log" "redis_handler.py.log")
         local r_hits=""
         if [ ${#r_files[@]} -gt 0 ]; then
-            r_hits=$(LC_ALL=C zgrep -HinE "ERROR|FATAL|Exception|Traceback|fail|timeout|refused" "${r_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 15)
+            r_hits=$(LC_ALL=C zgrep -HinE "ERROR|FATAL|Exception|Traceback|fail|timeout|refused" "${r_files[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | LC_ALL=C cut -c1-350 | tail -n 15)
         fi
         [ -n "$r_hits" ] && echo "$r_hits" | sed 's/^/  /' || echo "  -> No DB purge or Redis errors found."
         echo ""
@@ -629,7 +629,7 @@ mpslic() {
         while IFS= read -r lf; do [ -n "$lf" ] && lfiles+=("$lf"); done < <(_ns_collect_logs "$mroot/var/log" 2 "license.log" "ProdlicSDK*.log*" "ctxslsboc.log")
         local lic_hits=""
         if [ ${#lfiles[@]} -gt 0 ]; then
-            lic_hits=$(LC_ALL=C zgrep -HinE "error|fail|grace|expired|denied|entitlement|capacity|threshold|proxy|ssl|tls|(^|[^0-9])(401|403|407)([^0-9]|$)|timeout" "${lfiles[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|"errorcode":[[:space:]]*0|event_failureobj' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 30)
+            lic_hits=$(LC_ALL=C zgrep -HinE "error|fail|grace|expired|denied|entitlement|capacity|threshold|proxy|ssl|tls| (401|403|407) |timeout" "${lfiles[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|"errorcode":[[:space:]]*0|event_failureobj' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 30)
         fi
         [ -n "$lic_hits" ] && echo "$lic_hits" | sed 's/^/  /' || echo "  -> No license/LAS/Cloud Connect errors found."
         echo ""
@@ -672,7 +672,7 @@ mpsinv() {
         while IFS= read -r ivf; do [ -n "$ivf" ] && inv_files+=("$ivf"); done < <(_ns_collect_logs "$logdir" 2 "mps_inventory.log")
         local inv_hits=""
         if [ ${#inv_files[@]} -gt 0 ]; then
-            inv_hits=$(LC_ALL=C zgrep -HinE "\[Error\]|\[Fatal\]|ERROR|FATAL|(^|[^0-9])(401|403)([^0-9]|$)|unauthorized|timeout|refused|inventory.*fail|nitro.*fail" "${inv_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|"errorcode":[[:space:]]*0|event_failureobj|client_error_count|isSSLError[[:space:]]*:[[:space:]]*false|failed condition check' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 25)
+            inv_hits=$(LC_ALL=C zgrep -HinE "\[Error\]|\[Fatal\]|ERROR|FATAL| (401|403) |unauthorized|timeout|refused|inventory.*fail|nitro.*fail" "${inv_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|"errorcode":[[:space:]]*0|event_failureobj|client_error_count|isSSLError[[:space:]]*:[[:space:]]*false|failed condition check' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 25)
         fi
         [ -n "$inv_hits" ] && echo "$inv_hits" | sed 's/^/  /' || echo "  -> No inventory polling errors found."
 
@@ -681,7 +681,7 @@ mpsinv() {
         while IFS= read -r evf; do [ -n "$evf" ] && ev_files+=("$evf"); done < <(_ns_collect_logs "$logdir" 2 "mps_event.log" "mps_service.log")
         local ev_hits=""
         if [ ${#ev_files[@]} -gt 0 ]; then
-            ev_hits=$(LC_ALL=C zgrep -HinE "\[Error\]|\[Fatal\]|ERROR|FATAL|Exception|Traceback|timeout" "${ev_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|"errorcode":[[:space:]]*0|event_failureobj|client_error_count|isSSLError[[:space:]]*:[[:space:]]*false|failed condition check' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 20)
+            ev_hits=$(LC_ALL=C zgrep -HinE "\[Error\]|\[Fatal\]|ERROR|FATAL|Exception|Traceback|timeout" "${ev_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|"errorcode":[[:space:]]*0|event_failureobj|client_error_count|isSSLError[[:space:]]*:[[:space:]]*false|failed condition check' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 20)
         fi
         [ -n "$ev_hits" ] && echo "$ev_hits" | sed 's/^/  /' || echo "  -> No mps_event/mps_service errors found."
 
@@ -690,21 +690,21 @@ mpsinv() {
         while IFS= read -r aff; do [ -n "$aff" ] && af_files+=("$aff"); done < <(_ns_collect_logs "$logdir" 2 "mps_afdecoder.log" "mps_afanalytics.log")
         local af_hits=""
         if [ ${#af_files[@]} -gt 0 ]; then
-            af_hits=$(LC_ALL=C zgrep -HinE "\[Error\]|\[Fatal\]|ERROR|FATAL|Exception|overflow|queue full|drop(ped|ping)?" "${af_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|client_error_count|isSSLError[[:space:]]*:[[:space:]]*false|failed condition check' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 15)
+            af_hits=$(LC_ALL=C zgrep -HinE "\[Error\]|\[Fatal\]|ERROR|FATAL|Exception|overflow|queue full|drop(ped|ping)?" "${af_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|client_error_count|isSSLError[[:space:]]*:[[:space:]]*false|failed condition check' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 15)
         fi
         [ -n "$af_hits" ] && echo "$af_hits" | sed 's/^/  /' || echo "  -> No AppFlow decoder/analytics errors found."
 
         if [ -n "$_NS_PROV_ROOT" ] && [ -d "$_NS_PROV_ROOT/var/provisioning/log" ]; then
             echo -e "\n\e[1;36m[4. Linked Sibling Provisioning Errors (.provisioning)]:\e[0m"
             local prov_hits
-            prov_hits=$(find "$_NS_PROV_ROOT/var/provisioning/log" -maxdepth 1 -type f -exec zgrep -HinE "ERROR|FATAL|Exception|Traceback|fail" {} + 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|"errorcode":[[:space:]]*0' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 15)
+            prov_hits=$(find "$_NS_PROV_ROOT/var/provisioning/log" -maxdepth 1 -type f -exec zgrep -HinE "ERROR|FATAL|Exception|Traceback|fail" {} + 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|"errorcode":[[:space:]]*0' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 15)
             [ -n "$prov_hits" ] && echo "$prov_hits" | sed 's/^/  /' || echo "  -> Clean."
         fi
 
         if [ -n "$_NS_SB_ROOT" ] && [ -d "$_NS_SB_ROOT/var/stylebooks/log" ]; then
             echo -e "\n\e[1;36m[5. Linked Sibling StyleBooks Errors (.stylebooks)]:\e[0m"
             local sb_hits
-            sb_hits=$(find "$_NS_SB_ROOT/var/stylebooks/log" -maxdepth 1 -type f -exec zgrep -HinE "ERROR|FATAL|Exception|Traceback|fail" {} + 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|"errorcode":[[:space:]]*0' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 15)
+            sb_hits=$(find "$_NS_SB_ROOT/var/stylebooks/log" -maxdepth 1 -type f -exec zgrep -HinE "ERROR|FATAL|Exception|Traceback|fail" {} + 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|"errorcode":[[:space:]]*0' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 15)
             [ -n "$sb_hits" ] && echo "$sb_hits" | sed 's/^/  /' || echo "  -> Clean."
         fi
         echo ""
@@ -767,9 +767,9 @@ mpscve() {
         while IFS= read -r cvf; do [ -n "$cvf" ] && cve_files+=("$cvf"); done < <(_ns_collect_logs "$logdir" 2 "cve_version_check.log*" "cve_upgrade*.log*")
         local cve_hits="" cve_latest=""
         if [ ${#cve_files[@]} -gt 0 ]; then
-            cve_latest=$(LC_ALL=C zgrep -HinE "version|upgrade" "${cve_files[@]}" 2>/dev/null | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | tail -n 1)
+            cve_latest=$(LC_ALL=C zgrep -HinE "version|upgrade" "${cve_files[@]}" 2>/dev/null | LC_ALL=C sed 's|^/[^:]*/||' | tail -n 1)
             [ -n "$cve_latest" ] && echo "  [Latest Check] $cve_latest"
-            cve_hits=$(LC_ALL=C zgrep -HinE "CVE-|vulnerable|affected|error|fail|exception" "${cve_files[@]}" 2>/dev/null | LC_ALL=C grep -viE 'no upgrade required|\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 25)
+            cve_hits=$(LC_ALL=C zgrep -HinE "CVE-|vulnerable|affected|error|fail|exception" "${cve_files[@]}" 2>/dev/null | LC_ALL=C grep -viE 'no upgrade required|\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 25)
         fi
         [ -n "$cve_hits" ] && echo "$cve_hits" | sed 's/^/  /' || echo "  -> No CVE alerts/errors matched in recent cve_* logs."
 
@@ -779,7 +779,7 @@ mpscve() {
         while IFS= read -r scf; do [ -n "$scf" ] && sec_files+=("$scf"); done < <(_ns_collect_logs "$logdir" 2 "mps_inventory.log" "mps_service.log" "mps_cloudagent.log")
         local sec_hits=""
         if [ ${#sec_files[@]} -gt 0 ]; then
-            sec_hits=$(LC_ALL=C zgrep -HinE "CVE-[0-9]{4}-[0-9]+|security.?advisory" "${sec_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|200[[:space:]]*OK' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 20)
+            sec_hits=$(LC_ALL=C zgrep -HinE "CVE-[0-9]{4}-[0-9]+|security.?advisory" "${sec_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|200[[:space:]]*OK' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 20)
         fi
         [ -n "$sec_hits" ] && echo "$sec_hits" | sed 's/^/  /' || echo "  -> None found."
 
@@ -820,7 +820,7 @@ mpscve() {
         while IFS= read -r isf; do [ -n "$isf" ] && inv_sfiles+=("$isf"); done < <(_ns_collect_logs "$logdir" 2 "mps_inventory.log")
         local last_inv=""
         if [ ${#inv_sfiles[@]} -gt 0 ]; then
-            last_inv=$(LC_ALL=C zgrep -HinE "inventory.*(completed|success)|poll.*success" "${inv_sfiles[@]}" 2>/dev/null | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | tail -n 5)
+            last_inv=$(LC_ALL=C zgrep -HinE "inventory.*(completed|success)|poll.*success" "${inv_sfiles[@]}" 2>/dev/null | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | tail -n 5)
         fi
         if [ -n "$last_inv" ]; then
             echo "  Last Successful Inventory Sync:"
@@ -1190,9 +1190,9 @@ nsmatch() {
                 local ahits=""
                 if [ ${#adc_err_files[@]} -gt 0 ]; then
                     if [ -n "$filter" ]; then
-                        ahits=$(LC_ALL=C zgrep -HinE -- "$filter" "${adc_err_files[@]}" 2>/dev/null | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | tail -n 15)
+                        ahits=$(LC_ALL=C zgrep -HinE -- "$filter" "${adc_err_files[@]}" 2>/dev/null | LC_ALL=C sed 's|^/[^:]*/||' | tail -n 15)
                     else
-                        ahits=$(LC_ALL=C zgrep -HinE '"severity":[[:space:]]*"ERROR"|"errorcode":|fail|error' "${adc_err_files[@]}" 2>/dev/null | LC_ALL=C grep -v 'Status "Success"' | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | tail -n 15)
+                        ahits=$(LC_ALL=C zgrep -HinE '"severity":[[:space:]]*"ERROR"|"errorcode":|fail|error' "${adc_err_files[@]}" 2>/dev/null | LC_ALL=C grep -v 'Status "Success"' | LC_ALL=C sed 's|^/[^:]*/||' | tail -n 15)
                     fi
                 fi
 
@@ -1225,11 +1225,11 @@ nsmatch() {
 
                 local mhits=""
                 if [ ${#mfiles[@]} -gt 0 ]; then
-                    local nsm_noise='\[Debug\]|NITRORESP.*"errorcode":[[:space:]]*0|"severity":[[:space:]]*"NONE"|event_failureobj|client_error_count|isSSLError[[:space:]]*:[[:space:]]*false|error_code:[[:space:]]*0'
+                    local nsm_noise='\[Debug\]|"errorcode":[[:space:]]*0|"severity":[[:space:]]*"NONE"|event_failureobj|client_error_count|isSSLError[[:space:]]*:[[:space:]]*false|error_code:[[:space:]]*0'
                     if [ -n "$corr_pat" ]; then
-                        mhits=$(LC_ALL=C zgrep -HinE -- "$corr_pat" "${mfiles[@]}" 2>/dev/null | LC_ALL=C grep -viE "$nsm_noise" | LC_ALL=C grep -iE "error|fail|warn|cve|(^|[^0-9])(401|403|407)([^0-9]|$)|timeout|retry|errorcode|AgentMsgRouter" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 20)
+                        mhits=$(LC_ALL=C zgrep -HinE -- "$corr_pat" "${mfiles[@]}" 2>/dev/null | LC_ALL=C grep -viE "$nsm_noise" | LC_ALL=C grep -iE "error|fail|warn|cve| (401|403|407) |timeout|retry|errorcode|AgentMsgRouter" | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 20)
                     else
-                        mhits=$(LC_ALL=C zgrep -HinE "ERROR|FATAL|errorcode:|CVE-" "${mfiles[@]}" 2>/dev/null | LC_ALL=C grep -viE "$nsm_noise" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 20)
+                        mhits=$(LC_ALL=C zgrep -HinE "ERROR|FATAL|errorcode:|CVE-" "${mfiles[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE "$nsm_noise" | LC_ALL=C sed 's|^/[^:]*/||' | LC_ALL=C cut -c1-350 | tail -n 20)
                     fi
                 fi
                 _ns_spin_stop
