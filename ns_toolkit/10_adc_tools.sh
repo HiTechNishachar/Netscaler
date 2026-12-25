@@ -897,7 +897,7 @@ nslic() {
         while IFS= read -r lcf; do [ -n "$lcf" ] && lic_files+=("$lcf"); done < <(_ns_collect_logs "$_NS_ROOT/var/log" 3 "messages" "ns.log" "license.log" "ctxslsboc.log")
         local LIC_WARN=""
         if [ ${#lic_files[@]} -gt 0 ]; then
-            LIC_WARN=$(LC_ALL=C zgrep -HinE "grace period|license.*expired|maximum.*limit|(^|[^a-zA-Z0-9_])las([^a-zA-Z0-9_]|$).*(fail|error|expired|denied)|las_activation|activation.*fail" "${lic_files[@]}" 2>/dev/null | LC_ALL=C grep -ivE "LOGIN_FAILED|CMD_EXECUTED|objectClass=" | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | tail -n 12)
+            LIC_WARN=$(LC_ALL=C zgrep -HinE "grace period|license.*expired|maximum.*limit|(^|[^a-zA-Z0-9_])las([^a-zA-Z0-9_]|$).*(fail|error|expired|denied)|las_activation|activation.*fail" "${lic_files[@]}" 2>/dev/null | LC_ALL=C grep -ivE "LOGIN_FAILED|CMD_EXECUTED|objectClass=" | LC_ALL=C sed 's|^/[^:]*/||' | tail -n 12)
         fi
         _ns_spin_stop
         [ -n "$LIC_WARN" ] && echo "$LIC_WARN" | sed 's/^/  /' || echo " -> No expiration/grace/LAS failure warnings found in logs."
