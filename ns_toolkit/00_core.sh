@@ -23,9 +23,18 @@ _ns_spin_start() {
         (
             local spin='|/-\' i=0 t0=$SECONDS
             while kill -0 "$parent_pid" 2>/dev/null; do
+                local cols
+                cols=$(tput cols </dev/tty 2>/dev/null || echo "${COLUMNS:-80}")
+                [ -z "$cols" ] || [ "$cols" -lt 40 ] && cols=80
+                local max_m=$((cols - 18))
+                [ "$max_m" -lt 20 ] && max_m=20
+                local dmsg="$msg"
+                if [ "${#dmsg}" -gt "$max_m" ]; then
+                    dmsg="${dmsg:0:$((max_m - 2))}.."
+                fi
                 local ch="${spin:$((i % 4)):1}"
                 local el=$((SECONDS - t0))
-                printf '\r\033[K\033[36m  [%s]\033[0m %s (%ds)...' "$ch" "$msg" "$el" >/dev/tty 2>/dev/null || exit 0
+                printf '\r\033[K\033[36m  [%s]\033[0m %s (%ds)...' "$ch" "$dmsg" "$el" >/dev/tty 2>/dev/null || exit 0
                 sleep 0.5
                 i=$((i + 1))
             done
