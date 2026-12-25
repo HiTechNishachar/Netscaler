@@ -11,6 +11,76 @@ _ns_tty() {
     fi
 }
 
+# Universal live TTY progress ticker (zero job-control noise, zero FD leaks, no-op in pipes/rec/tests)
+_NS_SPIN_PID=""
+_ns_spin_start() {
+    local msg="$1"
+    [ "${_NS_SPIN_LOCK:-0}" = "1" ] && return 0
+    _ns_spin_stop
+    [ -t 0 ] && [ -c /dev/tty ] && [ "${_NS_REC_ACTIVE:-0}" != "1" ] || return 0
+    local parent_pid="$$"
+    _NS_SPIN_PID=$(
+        (
+            local spin='|/-\' i=0 t0=$SECONDS
+            while kill -0 "$parent_pid" 2>/dev/null; do
+                local ch="${spin:$((i % 4)):1}"
+                local el=$((SECONDS - t0))
+                printf '\r\033[K\033[36m  [%s]\033[0m %s (%ds)...' "$ch" "$msg" "$el" >/dev/tty 2>/dev/null || exit 0
+                sleep 0.5
+                i=$((i + 1))
+            done
+        ) </dev/null >/dev/null 2>&1 &
+        echo $!
+    )
+}
+
+_ns_spin_stop() {
+    if [ -n "${_NS_SPIN_PID:-}" ]; then
+        local sp="$_NS_SPIN_PID"
+        _NS_SPIN_PID=""
+        kill "$sp" 2>/dev/null || true
+        [ -c /dev/tty ] && { printf '\r\033[K' >/dev/tty; } 2>/dev/null || true
+    fi
+}
+
+# Shared shell/disk_usage.txt parser: handles both Console PostgreSQL table sizes and du -h output
+_ns_top_disk_usage() {
+    local du_f="$1"
+    local lim="${2:-15}"
+    local indent="${3:-    }"
+    [ -s "$du_f" ] || return 1
+    if grep -qiE "Total DB Size| size:[[:space:]]*[0-9]+" "$du_f" 2>/dev/null; then
+        grep -i "Total DB Size" "$du_f" 2>/dev/null | head -n 2 | tr -d '\r' | sed "s/^/${indent}/"
+        awk '
+            /size:[[:space:]]*[0-9]+/ {
+                gsub(/\r/, "")
+                line = $0
+                if (match(line, /size:[[:space:]]*[0-9]+(\.[0-9]+)?[[:space:]]*(TB|GB|MB|kB|KB|bytes|B)/)) {
+                    sub_s = substr(line, RSTART, RLENGTH)
+                    sub(/^size:[[:space:]]*/, "", sub_s)
+                    split(sub_s, p, /[[:space:]]+/)
+                    val = p[1] + 0; unit = tolower(p[2])
+                    mult = 1
+                    if (unit == "kb") mult = 1024
+                    else if (unit == "mb") mult = 1048576
+                    else if (unit == "gb") mult = 1073741824
+                    else if (unit == "tb") mult = 1099511627776
+                    bytes = val * mult
+                    if (bytes > 0) printf "%018.0f|%s\n", bytes, line
+                }
+            }
+        ' "$du_f" 2>/dev/null | sort -r | head -n "$lim" | cut -d'|' -f2- | sed "s/^/${indent}/"
+    else
+        local du_hits
+        du_hits=$(awk '/^[[:space:]]*[0-9]+(\.[0-9]+)?[GTMKgtmk][[:space:]]+/ { print }' "$du_f" 2>/dev/null | head -n "$lim")
+        if [ -n "$du_hits" ]; then
+            echo "$du_hits" | sed "s/^/${indent}/"
+        else
+            grep -v '^[[:space:]]*$' "$du_f" 2>/dev/null | head -n "$lim" | sed "s/^/${indent}/"
+        fi
+    fi
+}
+
 # Centralized ANSI & OSC escape stripper (FreeBSD BSD sed + non-UTF-8 byte safe)
 _ns_strip_ansi() {
     local esc bel
@@ -700,6 +770,32 @@ _ns_list_dated_logs() {
 }
 
 # --------------------------------------------------------------------
+# Helper: collect active + newest max_rot files per base (or dated glob),
+# ordered oldest->newest so chronological scans & 'tail' always surface newest events.
+_ns_collect_logs() {
+    local ldir="$1" max_r="${2:-3}"
+    shift 2
+    [ -d "$ldir" ] || return 0
+    local b f seen="|"
+    for b in "$@"; do
+        local batch=()
+        case "$b" in
+            *"*"*)
+                while IFS= read -r f; do [ -n "$f" ] && batch+=("$f"); done < <(_ns_list_dated_logs "$ldir" "$b" "$((max_r + 1))")
+                ;;
+            *)
+                while IFS= read -r f; do [ -n "$f" ] && batch+=("$f"); done < <(_ns_list_rotated_logs "$ldir" "$b" "$max_r")
+                ;;
+        esac
+        local bi=$(( ${#batch[@]} - 1 ))
+        while [ "$bi" -ge 0 ]; do
+            f="${batch[$bi]}"
+            case "$seen" in *"|$f|"*) ;; *) seen="${seen}${f}|"; printf '%s\n' "$f" ;; esac
+            bi=$((bi - 1))
+        done
+    done
+}
+
 # 7. IN-MEMORY SMART LOG DEDUPLICATOR (_ns_smart_dedup)
 # --------------------------------------------------------------------
 # Portable awk (zero {m,n} interval expressions -> 100% FreeBSD awk & mawk safe)
@@ -707,10 +803,15 @@ _ns_smart_dedup() {
     local max_raw="${1:-50000}"
     local max_out="${2:-1000}"
 
-    LC_ALL=C awk -v max_raw="$max_raw" -v max_out="$max_out" '
+    LC_ALL=C awk -v max_raw="$max_raw" -v max_out="$max_out" -v max_line_len="600" '
     function extract_ts(s) {
         if (match(s, /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {
             return substr(s, RSTART, RLENGTH)
+        }
+        if (match(s, /(^|[^0-9])[0-9][0-9]?[ ]+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[ ]+[0-9][0-9][ ]+[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {
+            t = substr(s, RSTART, RLENGTH)
+            sub(/^[^0-9]+/, "", t)
+            return t
         }
         if (match(s, /(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[ ]+[0-9]+[ ]+[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {
             return substr(s, RSTART, RLENGTH)
@@ -721,8 +822,12 @@ _ns_smart_dedup() {
         # Strip zgrep path/file:lineno: prefix ONLY when it looks like a real path/log file
         sub(/^[^ ]*\/[^ :]+:[0-9]+:/, "", s)
         sub(/^[^ ]*\.(log|out|txt|conf)(\.[0-9]+)?(\.gz)?:[0-9]+:/, "", s)
+        # Pre-cap before regex passes so giant JSON/config blobs never burn CPU
+        if (length(s) > 400) s = substr(s, 1, 400)
         # Mask ISO-8601 timestamps (with optional fractional seconds and Z)
         gsub(/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]([.,][0-9]+)?Z?/, "<TS>", s)
+        # Mask Console DD Mon YY HH:MM:SS(.mmm)? timestamps (e.g. 19 Oct 26 05:26:23.258)
+        gsub(/[0-9][0-9]?[ ]+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[ ]+[0-9][0-9][ ]+[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)?/, "<TS>", s)
         # Mask ADC embedded GMT timestamps
         gsub(/[0-9][0-9]\/[0-9][0-9]\/[0-9][0-9][0-9][0-9]:[0-9][0-9]:[0-9][0-9]:[0-9][0-9][ ]+GMT/, "<GMT>", s)
         # Mask syslog timestamps
@@ -736,8 +841,8 @@ _ns_smart_dedup() {
         gsub(/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(:[0-9]+)?/, "<IP>", s)
         # Mask cookies / session tokens
         gsub(/(NSC_|JSESSIONID=|session_id=|sessionid=|token=)[A-Za-z0-9._-]+/, "<TOKEN>", s)
-        # Mask bracketed PIDs & worker numbers
-        gsub(/\[[0-9]+\]/, "[<PID>]", s)
+        # Mask bracketed PIDs, worker numbers & Console [#220] thread IDs
+        gsub(/\[#?[0-9]+\]/, "[<PID>]", s)
         # Mask long numeric IDs (5+ digits)
         gsub(/[0-9][0-9][0-9][0-9][0-9]+/, "<NUM>", s)
         # Collapse whitespace
@@ -753,12 +858,17 @@ _ns_smart_dedup() {
             exit
         }
         gsub(/\r/, "")
-        # Shorten absolute zgrep file paths (/upload/ftp/.../var/log/ns.log:12:) to basename:lineno: (ns.log:12:)
+        # Shorten absolute zgrep file paths (/upload/ftp/.../var/log/ns.log:12:) to basename:lineno:
         if (match($0, /^\/[^ :]+:[0-9]+:/)) {
             pfx = substr($0, 1, RLENGTH)
             rest = substr($0, RLENGTH + 1)
             sub(/^.*\//, "", pfx)
             $0 = pfx rest
+        }
+        # Pre-slice oversized single-line payloads (e.g. 1.7MB NITRORESP JSON) BEFORE regex/storage
+        orig_len = length($0)
+        if (orig_len > max_line_len) {
+            $0 = substr($0, 1, max_line_len) "... [truncated from " orig_len " chars]"
         }
         ts = extract_ts($0)
         sig = normalize($0)
@@ -797,8 +907,10 @@ _ns_smart_dedup() {
         printf "\n"
         print "--------------------------------------------------------------------------------"
 
+        # Partial top-K selection sort (K=40): O(K*N) instead of O(N^2)
+        show_sc = (uniq_n > 40) ? 40 : uniq_n
         for (i = 1; i <= uniq_n; i++) order[i] = i
-        for (i = 1; i <= uniq_n; i++) {
+        for (i = 1; i <= show_sc; i++) {
             best = i
             for (j = i + 1; j <= uniq_n; j++) {
                 if (cnt[sigs[order[j]]] > cnt[sigs[order[best]]]) best = j
@@ -808,7 +920,6 @@ _ns_smart_dedup() {
             }
         }
 
-        show_sc = (uniq_n > 40) ? 40 : uniq_n
         for (i = 1; i <= show_sc; i++) {
             s = sigs[order[i]]
             printf "  [%6d hits] (%s -> %s)\n", cnt[s], first_ts[s], last_ts[s]
