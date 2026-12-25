@@ -545,7 +545,7 @@ nstriage() {
         local os_files=() osf
         while IFS= read -r osf; do [ -n "$osf" ] && os_files+=("$osf"); done < <(_ns_collect_logs "$sroot/var/log" 2 "savecore.log" "disk_resize.log" "fsck.log" "check_raid.log" "pe_distrib_err.log" "blx-boot.log")
         if [ ${#os_files[@]} -gt 0 ]; then
-            OS_SILENT=$(LC_ALL=C zgrep -HinE "error|fail|degraded|corrupt|panic|crash|abort" "${os_files[@]}" 2>/dev/null | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 8)
+            OS_SILENT=$(LC_ALL=C zgrep -HinE "error|fail|degraded|corrupt|panic|crash|abort" "${os_files[@]}" 2>/dev/null | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 8)
         fi
         if [ -n "$OS_SILENT" ]; then
             echo -e "\e[33m[OS / Boot / RAID / Savecore Alerts]:\e[0m"
@@ -944,8 +944,8 @@ nstriage() {
                 while IFS= read -r dbf; do [ -n "$dbf" ] && db_files+=("$dbf"); done < <(_ns_collect_logs "$logdir" 2 "DbCorruptionCheck.log" "postgresql-*.log*" "pgxl_node_client.py.log" "pg_ctl.log")
                 local db_err="" db_pid_note=""
                 if [ ${#db_files[@]} -gt 0 ]; then
-                    db_pid_note=$(LC_ALL=C zgrep -HinE "postmaster\.pid" "${db_files[@]}" 2>/dev/null | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | tail -n 4)
-                    db_err=$(LC_ALL=C zgrep -HinE "FATAL|PANIC|corrupt|connection slots|No space left|too many clients" "${db_files[@]}" 2>/dev/null | LC_ALL=C grep -viE 'Table is healthy|Verifying table|postmaster\.pid|\[Debug\]' | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 8)
+                    db_pid_note=$(LC_ALL=C zgrep -HinE "postmaster\.pid" "${db_files[@]}" 2>/dev/null | LC_ALL=C sed 's|^/[^:]*/||' | tail -n 4)
+                    db_err=$(LC_ALL=C zgrep -HinE "FATAL|PANIC|corrupt|connection slots|No space left|too many clients" "${db_files[@]}" 2>/dev/null | LC_ALL=C grep -viE 'Table is healthy|Verifying table|postmaster\.pid|\[Debug\]' | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 8)
                 fi
                 if [ -n "$db_err" ]; then
                     echo -e "\e[31m[Database / PGXL Critical Errors]:\e[0m"
@@ -967,7 +967,7 @@ nstriage() {
                 while IFS= read -r agf; do [ -n "$agf" ] && ag_files+=("$agf"); done < <(_ns_collect_logs "$sroot/var/sdc/log" 2 "sdc.log")
                 local ag_err=""
                 if [ ${#ag_files[@]} -gt 0 ]; then
-                    ag_err=$(LC_ALL=C zgrep -HinE "\[Error\]|\[ERROR\]|\[FATAL\]|Exception|(^|[^0-9])(407|502|503)([^0-9]|$)|Message Router URL is empty|disconnect|certificate" "${ag_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 10)
+                    ag_err=$(LC_ALL=C zgrep -HinE "\[Error\]|\[ERROR\]|\[FATAL\]|Exception| (407|502|503) |Message Router URL is empty|disconnect|certificate" "${ag_files[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C sed 's|^/[^:]*/||' | LC_ALL=C cut -c1-350 | tail -n 10)
                 fi
                 if [ -n "$ag_err" ]; then
                     echo -e "\e[31m[Agent / Cloud Tunnel / SDC Errors]:\e[0m"
@@ -984,7 +984,7 @@ nstriage() {
             while IFS= read -r mpf; do [ -n "$mpf" ] && mps_files+=("$mpf"); done < <(_ns_collect_logs "$sroot/var/log" 2 "ProdlicSDK*.log*")
             local mps_err=""
             if [ ${#mps_files[@]} -gt 0 ]; then
-                mps_err=$(LC_ALL=C zgrep -HinE "\[Error\]|\[Fatal\]|ERROR|FATAL|Traceback|(^|[^0-9])(401|403)([^0-9]|$)|grace|expired|capacity" "${mps_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|"errorcode":[[:space:]]*0|event_failureobj|client_error_count|isSSLError[[:space:]]*:[[:space:]]*false|no upgrade required' | LC_ALL=C sed -E 's|^/.*/([^/]+:[0-9]+:)|\1|' | cut -c1-350 | tail -n 12)
+                mps_err=$(LC_ALL=C zgrep -HinE "\[Error\]|\[Fatal\]|ERROR|FATAL|Traceback| (401|403) |grace|expired|capacity" "${mps_files[@]}" 2>/dev/null | LC_ALL=C grep -viE '\[Debug\]|"errorcode":[[:space:]]*0|event_failureobj|client_error_count|isSSLError[[:space:]]*:[[:space:]]*false|no upgrade required' | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-350 | tail -n 12)
             fi
             if [ -n "$mps_err" ]; then
                 echo -e "\e[33m[MPS Service / Inventory / LAS / CVE Highlights]:\e[0m"
@@ -1324,14 +1324,14 @@ _nsdeep_run_node() {
     else
         local mld="$sroot/var/mps/log"
         local vld="$sroot/var/log"
-        local mps_noise='\[Debug\]|NITRORESP.*"errorcode":[[:space:]]*0|"severity":[[:space:]]*"NONE"|event_failureobj|client_error_count|isSSLError[[:space:]]*:[[:space:]]*false|error_code:[[:space:]]*0|failed condition check|servererrorpage\.aspx'
+        local mps_noise='\[Debug\]|"errorcode":[[:space:]]*0|"severity":[[:space:]]*"NONE"|event_failureobj|client_error_count|isSSLError[[:space:]]*:[[:space:]]*false|error_code:[[:space:]]*0|failed condition check|servererrorpage\.aspx'
         if [ "$BTYPE" = "ADM_AGENT" ]; then
-            _log_dedup_section "CLOUD AGENT ERRORS (mps_cloudagent.log*)" "$mld" "\[Error\]|\[FATAL\]|errorcode:|AgentMsgRouterClient|disconnect|proxy|ssl|tls|(^|[^0-9])(407|502|503)([^0-9]|$)" "$mps_noise" "mps_cloudagent.log"
+            _log_dedup_section "CLOUD AGENT ERRORS (mps_cloudagent.log*)" "$mld" "\[Error\]|\[FATAL\]|errorcode:|AgentMsgRouterClient|disconnect|proxy|ssl|tls| (407|502|503) " "$mps_noise" "mps_cloudagent.log"
             _log_dedup_section "AGENT SELF-HEALING, TIME-SYNC & REGISTRATION" "$mld" "error|fail|exception|crash|restart|timeout|skew|drift" "$mps_noise" "agent_self_healing.log" "register_agent_cloud.py.log" "agent_upgrade.log" "agent_diag*.log*" "agent_time_sync*.log*"
         fi
         _log_dedup_section "SDC ERRORS (var/sdc/log/sdc.log*)" "$sroot/var/sdc/log" "\[ERROR\]|\[CRITICAL\]|Exception|Traceback|fail" "$mps_noise" "sdc.log"
-        _log_dedup_section "TELEMETRY & FORWARDERS (nstelemetry.log*, tlmy_*)" "$mld" "ERROR|FATAL|Traceback|fail|(^|[^0-9])(401|403|407|502|503)([^0-9]|$)|proxy|ssl|tls|timeout" "$mps_noise" "nstelemetry.log" "tlmy_forwarder.py.log" "tlmy_insights_forwarder.py.log" "console_tlmy_download.py.log" "service_tlmy_diagnostics.py.log"
-        _log_dedup_section "INVENTORY, SERVICE & EVENT ERRORS" "$mld" "\[Error\]|\[Fatal\]|ERROR|FATAL|Traceback|(^|[^0-9])(401|403)([^0-9]|$)|timeout|refused" "$mps_noise" "mps_inventory.log" "mps_service.log" "mps_event.log"
+        _log_dedup_section "TELEMETRY & FORWARDERS (nstelemetry.log*, tlmy_*)" "$mld" "ERROR|FATAL|Traceback|fail| (401|403|407|502|503) |proxy|ssl|tls|timeout" "$mps_noise" "nstelemetry.log" "tlmy_forwarder.py.log" "tlmy_insights_forwarder.py.log" "console_tlmy_download.py.log" "service_tlmy_diagnostics.py.log"
+        _log_dedup_section "INVENTORY, SERVICE & EVENT ERRORS" "$mld" "\[Error\]|\[Fatal\]|ERROR|FATAL|Traceback| (401|403) |timeout|refused" "$mps_noise" "mps_inventory.log" "mps_service.log" "mps_event.log"
         _log_dedup_section "APPFLOW DECODER & ANALYTICS (mps_af*)" "$mld" "\[Error\]|\[Fatal\]|ERROR|FATAL|Exception|overflow|queue full|drop(ped|ping)?" "$mps_noise" "mps_afdecoder.log" "mps_afanalytics.log"
         _log_dedup_section "DATABASE / PGXL / POSTGRES ERRORS" "$mld" "FATAL|PANIC|ERROR|connection slots|corrupt|No space left|deadlock" "Table is healthy|Verifying table|\[Debug\]" "postgresql-*.log*" "pgxl_node_client*.log*" "pg_ctl.log" "DbCorruptionCheck.log"
         _log_dedup_section "LICENSING / LAS / PRODLIC ERRORS" "$mld" "error|fail|grace|expired|denied|entitlement|timeout" "$mps_noise" "cc_on_prem_las.log" "cloud_connect_diagnostics*.log*" "mps_cloudconnect.log" "license*.log*"
