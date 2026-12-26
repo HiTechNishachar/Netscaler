@@ -1012,11 +1012,32 @@ nsdiff() {
             t_chg=$(grep -i "Last Config Changed Time" "$_NS_SHOWCMDS" 2>/dev/null | head -n 1 | cut -d ':' -f 2- | tr -d '\r' | xargs)
             t_sav=$(grep -i "Last Config Saved Time" "$_NS_SHOWCMDS" 2>/dev/null | head -n 1 | cut -d ':' -f 2- | tr -d '\r' | xargs)
             if [ -n "$t_chg" ] && [ -n "$t_sav" ]; then
-                if [ "$t_chg" = "$t_sav" ]; then
-                    ts_state="match"
-                else
-                    ts_state="mismatch"
-                fi
+                ts_state=$(awk -v tc="$t_chg" -v ts="$t_sav" '
+                    function to_ord(s,    m, mon, n, a, hms) {
+                        mon["jan"]="01"; mon["feb"]="02"; mon["mar"]="03"; mon["apr"]="04"
+                        mon["may"]="05"; mon["jun"]="06"; mon["jul"]="07"; mon["aug"]="08"
+                        mon["sep"]="09"; mon["oct"]="10"; mon["nov"]="11"; mon["dec"]="12"
+                        # Strip optional leading day-of-week (e.g. "Fri ")
+                        sub(/^[A-Za-z]+[ ]+/, "", s)
+                        n = split(s, a, /[ ]+/)
+                        if (n >= 4 && (tolower(a[1]) in mon)) {
+                            m = mon[tolower(a[1])]
+                            split(a[3], hms, ":")
+                            return sprintf("%04d%s%02d%02d%02d%02d", a[4]+0, m, a[2]+0, hms[1]+0, hms[2]+0, hms[3]+0)
+                        }
+                        return ""
+                    }
+                    BEGIN {
+                        if (tc == ts) { print "saved"; exit }
+                        oc = to_ord(tc); os = to_ord(ts)
+                        if (oc != "" && os != "") {
+                            if (os >= oc) print "saved"
+                            else print "unsaved"
+                        } else {
+                            print "unsaved"
+                        }
+                    }
+                ')
             fi
         fi
 
@@ -1029,11 +1050,11 @@ nsdiff() {
         if [ "$s_add" -eq 0 ] && [ "$s_rem" -eq 0 ] && [ "$p_mod" -eq 0 ]; then
             echo "OK (Saved and running configs are identical)"
             return 0
-        elif [ "$ts_state" = "match" ]; then
-            echo "OK (Last Config Saved == Changed time in showcmds.txt; ${s_add}/${s_rem}/${p_mod} raw diffs are ns_running_config explicit defaults)"
+        elif [ "$ts_state" = "saved" ]; then
+            echo "OK (Last Config Saved >= Changed time in showcmds.txt; ${s_add}/${s_rem}/${p_mod} raw diffs are ns_running_config explicit defaults)"
             return 0
-        elif [ "$ts_state" = "mismatch" ]; then
-            echo "[WARNING] Unsaved config drift (Last Config Changed != Saved; +${s_add} new / -${s_rem} removed / ~${p_mod} modified parameter lines -- run 'nsdiff' to inspect)"
+        elif [ "$ts_state" = "unsaved" ]; then
+            echo "[WARNING] Unsaved config drift (Last Config Saved < Changed; +${s_add} new / -${s_rem} removed / ~${p_mod} modified parameter lines -- run 'nsdiff' to inspect)"
             return 2
         elif [ "$s_add" -eq 0 ] && [ "$s_rem" -eq 0 ]; then
             echo "OK / INFO (No added/removed commands; ${p_mod} existing object line(s) differ only in parameters -- likely ns_running_config explicit defaults)"
@@ -1195,17 +1216,43 @@ nsdiff() {
             echo ""
         fi
 
-        echo -e "\e[1m--- [FULL UNIFIED DIFF] ---\e[0m"
-        if [ "$add_c" -eq 0 ] && [ "$rem_c" -eq 0 ]; then
-            echo " -> Both configs are identical."
+        if [ "$non_interactive" -eq 1 ]; then
+            local prev_saved="$(dirname "$f1")/ns.conf.0"
+            if [ -r "$prev_saved" ]; then
+                echo -e "\e[1;36m--- [RECENT SAVED CONFIG CHANGES: ns.conf.0 -> ns.conf] ---\e[0m"
+                local p_add p_rem
+                p_add=$(diff -u <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$prev_saved") <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f1") 2>/dev/null | grep -cE '^\+[^+]')
+                p_rem=$(diff -u <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$prev_saved") <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f1") 2>/dev/null | grep -cE '^-[^-]')
+                echo "  [SAVED DIFF]: +${p_add} / -${p_rem} lines between ns.conf.0 and current ns.conf"
+                if [ "$p_add" -eq 0 ] && [ "$p_rem" -eq 0 ]; then
+                    echo " -> ns.conf.0 and ns.conf are identical."
+                else
+                    diff -u -L "$prev_saved" -L "$f1" <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$prev_saved") <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f1") | awk '
+                        /^---/ || /^\+\+\+/ { printf "\033[1;36m%s\033[0m\n", $0; next }
+                        /^@@/               { printf "\033[35m%s\033[0m\n", $0; next }
+                        /^-/                { printf "\033[31m%s\033[0m\n", $0; next }
+                        /^\+/               { printf "\033[32m%s\033[0m\n", $0; next }
+                        { print }
+                    '
+                fi
+                echo ""
+            fi
+            if [ "$s_add" -eq 0 ] && [ "$s_rem" -eq 0 ] && [ "$p_mod" -gt 0 ]; then
+                echo " -> Suppressed ${p_mod} raw ns_running_config.conf implicit-default lines (run interactive 'nsdiff' to view raw diff)."
+            fi
         else
-            diff -u -L "$f1" -L "$f2" <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f1") <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f2") | awk '
-                /^---/ || /^\+\+\+/ { printf "\033[1;36m%s\033[0m\n", $0; next }
-                /^@@/               { printf "\033[35m%s\033[0m\n", $0; next }
-                /^-/                { printf "\033[31m%s\033[0m\n", $0; next }
-                /^\+/               { printf "\033[32m%s\033[0m\n", $0; next }
-                { print }
-            '
+            echo -e "\e[1m--- [FULL UNIFIED DIFF] ---\e[0m"
+            if [ "$add_c" -eq 0 ] && [ "$rem_c" -eq 0 ]; then
+                echo " -> Both configs are identical."
+            else
+                diff -u -L "$f1" -L "$f2" <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f1") <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f2") | awk '
+                    /^---/ || /^\+\+\+/ { printf "\033[1;36m%s\033[0m\n", $0; next }
+                    /^@@/               { printf "\033[35m%s\033[0m\n", $0; next }
+                    /^-/                { printf "\033[31m%s\033[0m\n", $0; next }
+                    /^\+/               { printf "\033[32m%s\033[0m\n", $0; next }
+                    { print }
+                '
+            fi
         fi
     }
 
@@ -1443,53 +1490,191 @@ nssec() {
             echo "Usage: nssec"
             echo ""
             echo "What it does:"
-            echo "  Quick security & compromise sweep across the active bundle:"
-            echo "    1. Suspicious shell/downloader processes (curl/wget/python/bash) in ps output."
-            echo "    2. Unexpected files in netscaler/logon/LogonPoint/ (web shell check)."
-            echo "    3. Top 10 FAILED & SUCCESSFUL management SSH/GUI logins (var/log/auth.log*)."
-            echo "    4. Top 10 Gateway / AAA VPN login failures (var/log/ns.log*)."
+            echo "  High-signal NetScaler Threat Hunt & Security Posture Audit (ADC/BLX/Console/Agent/SDX):"
+            echo "    1. Suspicious Processes & Reverse Shells (whitelists /netscaler/, /var/mastools/,"
+            echo "       /var/python/, /mps/, gunicorn, bufdaemon, customsnmpd, nsproflog.sh, etc.)."
+            echo "    2. Webshell & Tampered Web Root Hunt (LogonPoint, var/vpn, ns_gui unexpected scripts)."
+            echo "    3. Persistence Audit (crontabs, rc.netscaler, rc.local, SSH authorized_keys)."
+            echo "    4. Rogue Admin Accounts & Config Posture (system users, superusers, SSLv3/TLS1.0, SNIP mgmt)."
+            echo "    5. Management Logins (auth.log*) & High-Risk CLI Commands (ns.log* CMD_EXECUTED)."
+            echo "    6. Gateway / AAA Brute-Force, Citrix-Bleed Probes & WAF/Bot Attack Signals."
             return 0
             ;;
     esac
 
     _ns_ctx || return 1
     local sroot="${_NS_SVM_ROOT:-$_NS_ROOT}"
+    local sec_flags=0
 
-    echo -e "\n\e[1m=== [SUSPICIOUS PROCESSES & BACKDOORS] ===\e[0m"
-    local SUSP
-    SUSP=$(find "$sroot" -maxdepth 3 \( -name "ps-alux*" -o -name "ps-aux*" \) -exec grep -HinE "curl|sh |python|wget|bash" {} + 2>/dev/null | grep -v "mps")
-    [ -n "$SUSP" ] && echo "$SUSP" || echo " -> Clean."
+    {
+        echo -e "\n\e[1m=======================================================================\e[0m"
+        echo -e "\e[1m  NETSCALER THREAT HUNT & SECURITY POSTURE AUDIT [$_NS_TYPE] \e[0m"
+        echo -e "\e[1m=======================================================================\e[0m"
 
-    echo -e "\n\e[1m=== [LOGON POINT FILES (Check for Web Shells)] ===\e[0m"
-    local LPOINT
-    LPOINT=$(find "$sroot" -path "*/netscaler/logon/LogonPoint/a*" -ls 2>/dev/null)
-    [ -n "$LPOINT" ] && echo "$LPOINT" || echo " -> Clean."
+        # 1. Suspicious Processes & Reverse Shells (with strict NetScaler/Agent path & daemon whitelist)
+        echo -e "\n\e[1;36m[1. Suspicious Processes & Reverse Shells (Whitelisted)]:\e[0m"
+        local ps_files=() psf
+        while IFS= read -r psf; do [ -n "$psf" ] && ps_files+=("$psf"); done < <(find "$sroot" -maxdepth 3 -type f \( -name "ps-alux*" -o -name "ps-aux*" \) 2>/dev/null)
+        local SUSP=""
+        if [ ${#ps_files[@]} -gt 0 ]; then
+            local wl_proc='/netscaler/|/var/mastools/|/var/python/|/mps/|/usr/sbin/|/usr/libexec/|/sbin/|gunicorn|bufdaemon|mastools_monit\.sh|nsproflog\.sh|customsnmpd|nstelemetry|postgres|redis-server|monit|rsyslogd|ntpd|sshd:|pitboss|aslearn|nsnetsvc|mas_'
+            local ioc_proc='nc[[:space:]]+-[a-z]*e|/dev/tcp/|base64[[:space:]]+-d|python[0-9.]*[[:space:]]+-c|perl[[:space:]]+-e|php[[:space:]]+-r|(curl|wget)[[:space:]].*(\|[[:space:]]*(sh|bash)|-O[[:space:]]*/tmp)|/tmp/\.|/var/tmp/\.|/dev/shm/|chmod[[:space:]]+\+x[[:space:]]+/tmp'
+            SUSP=$(LC_ALL=C grep -HinE "$ioc_proc" "${ps_files[@]}" 2>/dev/null | LC_ALL=C sed 's|^/[^:]*/||' | head -n 15)
+            local non_wl=""
+            non_wl=$(LC_ALL=C grep -HinE "(curl|wget|ncat|socat|nmap|chisel|frpc|xmrig|kdevtmpfsi)" "${ps_files[@]}" 2>/dev/null | LC_ALL=C grep -viE "$wl_proc" | LC_ALL=C sed 's|^/[^:]*/||' | head -n 10)
+            [ -n "$non_wl" ] && SUSP="${SUSP}${SUSP:+$'\n'}${non_wl}"
+        fi
+        if [ -n "$SUSP" ]; then
+            sec_flags=$((sec_flags + 1))
+            echo -e "\e[31m  [SUSPICIOUS PROCESS IOCs]:\e[0m"
+            echo "$SUSP" | sed 's/^/    /'
+        else
+            echo "  -> Clean (No reverse shells, temp-path binaries, or non-whitelisted downloaders)."
+        fi
 
-    echo -e "\n\e[1m=== [MANAGEMENT LOGINS (SSH/GUI)] ===\e[0m"
-    if [ -d "$sroot/var/log" ]; then
-        _ns_spin_start "nssec: scanning auth.log* for failed SSH/GUI logins"
-        echo -e "\n[FAILED Attempts (Count | User/IP)]:"
-        local FAIL_AUTH
-        FAIL_AUTH=$(find "$sroot/var/log" -maxdepth 1 -name "auth.log*" -exec zgrep -ihE "Failed password|authentication error" {} + 2>/dev/null | grep -oE "for [a-zA-Z0-9_-]+ from [0-9\.]+" | sort | uniq -c | sort -nr | head -n 10)
-        _ns_spin_stop
-        [ -n "$FAIL_AUTH" ] && echo "$FAIL_AUTH" || echo " -> No failures found."
+        # 2. Webshell & Tampered Web Root Audit (CVE-2023-3519 / LogonPoint / ns_gui / vpn)
+        echo -e "\n\e[1;36m[2. Webshell & Tampered Web Root Hunt]:\e[0m"
+        local ws_dirs=() wd
+        for wd in "$sroot/netscaler/logon/LogonPoint" "$sroot/var/netscaler/logon/LogonPoint" "$sroot/var/vpn/vpn" "$sroot/netscaler/ns_gui"; do
+            [ -d "$wd" ] && ws_dirs+=("$wd")
+        done
+        local WS_HITS=""
+        if [ ${#ws_dirs[@]} -gt 0 ]; then
+            WS_HITS=$(find "${ws_dirs[@]}" -maxdepth 4 -type f \( -name "*.php" -o -name "*.jsp" -o -name "*.phtml" -o -name "*.py" -o -name "*.sh" -o -name "*.pl" \) 2>/dev/null | grep -viE '/(logout|index|login|epa|tmindex|receiver|resources)/|nstrace|logonpoint/custom/script\.js' | head -n 20)
+        fi
+        if [ -n "$WS_HITS" ]; then
+            sec_flags=$((sec_flags + 1))
+            echo -e "\e[31m  [REVIEW] Unexpected script/PHP files in web roots:\e[0m"
+            echo "$WS_HITS" | sed "s|^$sroot/||; s/^/    /"
+        else
+            echo "  -> Clean (No unexpected PHP/JSP/PY/SH files found in LogonPoint/vpn/ns_gui)."
+        fi
 
-        _ns_spin_start "nssec: scanning auth.log* for successful SSH/GUI logins"
-        echo -e "\n[SUCCESSFUL Logins (Count | User/IP)]:"
-        local SUCC_AUTH
-        SUCC_AUTH=$(find "$sroot/var/log" -maxdepth 1 -name "auth.log*" -exec zgrep -ihE "Accepted password|session opened|Accepted publickey" {} + 2>/dev/null | grep -oE "for [a-zA-Z0-9_-]+ from [0-9\.]+" | sort | uniq -c | sort -nr | head -n 10)
-        _ns_spin_stop
-        [ -n "$SUCC_AUTH" ] && echo "$SUCC_AUTH" || echo " -> No successful logins found."
+        # 3. Persistence Audit (Crontabs, rc.netscaler, rc.local, SSH authorized_keys)
+        echo -e "\n\e[1;36m[3. Persistence Audit (Cron, rc.netscaler & SSH authorized_keys)]:\e[0m"
+        local pers_found=0
+        local pf
+        for pf in "$sroot/nsconfig/rc.netscaler" "$sroot/etc/rc.local" "$sroot/etc/crontab"; do
+            if [ -s "$pf" ]; then
+                local p_bad
+                p_bad=$(grep -inE 'curl|wget|nc |ncat|base64|/dev/tcp|python -c|chmod \+x /tmp|/var/tmp/' "$pf" 2>/dev/null | head -n 8)
+                if [ -n "$p_bad" ]; then
+                    pers_found=1
+                    sec_flags=$((sec_flags + 1))
+                    echo -e "\e[31m  [SUSPICIOUS in ${pf#$sroot/}]:\e[0m"
+                    echo "$p_bad" | sed 's/^/    /'
+                fi
+            fi
+        done
+        if [ -d "$sroot/var/cron/tabs" ]; then
+            local cron_bad
+            cron_bad=$(grep -HinE 'curl|wget|nc |base64|/dev/tcp|/tmp/|python -c' "$sroot/var/cron/tabs"/* 2>/dev/null | sed 's|^/[^:]*/||' | head -n 8)
+            if [ -n "$cron_bad" ]; then
+                pers_found=1
+                sec_flags=$((sec_flags + 1))
+                echo -e "\e[31m  [SUSPICIOUS Cron Entries]:\e[0m"
+                echo "$cron_bad" | sed 's/^/    /'
+            fi
+        fi
+        local ak
+        for ak in "$sroot/root/.ssh/authorized_keys" "$sroot/nsconfig/ssh/authorized_keys"; do
+            if [ -s "$ak" ]; then
+                local ak_cnt
+                ak_cnt=$(grep -cvE '^[[:space:]]*(#|$)' "$ak" 2>/dev/null | awk '{s+=$1} END {print s+0}')
+                if [ "$ak_cnt" -gt 0 ]; then
+                    pers_found=1
+                    echo "  [SSH Keys] ${ak#$sroot/}: $ak_cnt key(s) present (verify authorized):"
+                    grep -vE '^[[:space:]]*(#|$)' "$ak" 2>/dev/null | awk '{ print "    - " $1 " ... " $NF }' | head -n 6
+                fi
+            fi
+        done
+        [ "$pers_found" -eq 0 ] && echo "  -> Clean (No suspicious cron/rc persistence or extra SSH keys found)."
 
-        _ns_spin_start "nssec: scanning ns.log* for Gateway AAA LOGIN_FAILED"
-        echo -e "\n\e[1m=== [GATEWAY / AAA VPN LOGINS (Top 10 Failed)] ===\e[0m"
-        local VPN_FAIL
-        VPN_FAIL=$(find "$sroot/var/log" -maxdepth 1 -name "ns.log*" -exec zgrep -ih "LOGIN_FAILED" {} + 2>/dev/null | grep -oE "User [^ ]+ - Client_ip [0-9\.]+" | sort | uniq -c | sort -nr | head -n 10)
-        _ns_spin_stop
-        [ -n "$VPN_FAIL" ] && echo "$VPN_FAIL" || echo " -> No Gateway login failures found."
-    else
-        echo " -> No var/log directory found."
-    fi
+        # 4. Rogue Admin Accounts & Config Security Posture (ADC/BLX ns.conf)
+        if [ -n "$_NS_CONF" ] && [ -r "$_NS_CONF" ]; then
+            echo -e "\n\e[1;36m[4. Local Admin Accounts & Config Security Posture (ns.conf)]:\e[0m"
+            local sys_users
+            sys_users=$(awk '/^add system user / { print $4 }' "$_NS_CONF" 2>/dev/null | sort -u | tr '\n' ', ' | sed 's/, $//')
+            [ -n "$sys_users" ] && echo "  Local System Users : $sys_users" || echo "  Local System Users : Default (nsroot only)"
+
+            local super_binds
+            super_binds=$(grep -iE '^bind system user .* superuser' "$_NS_CONF" 2>/dev/null | awk '{ print $4 }' | sort -u | tr '\n' ', ' | sed 's/, $//')
+            [ -n "$super_binds" ] && echo "  Superuser Bindings : $super_binds"
+
+            local weak_tls
+            weak_tls=$(grep -iE '^set ssl (vserver|service|profile) .*-(ssl3|tls1|tls11)[[:space:]]+ENABLED' "$_NS_CONF" 2>/dev/null | wc -l | tr -d ' ')
+            if [ "${weak_tls:-0}" -gt 0 ]; then
+                echo -e "\e[33m  [POSTURE] Legacy SSLv3/TLS1.0/TLS1.1 enabled on $weak_tls SSL object(s)\e[0m"
+            else
+                echo "  Legacy TLS Posture : Clean (No explicit SSLv3/TLS1.0/TLS1.1 ENABLED lines)"
+            fi
+
+            local mgmt_snip
+            mgmt_snip=$(grep -iE '^add ns ip .*-(gui|ssh)[[:space:]]+ENABLED' "$_NS_CONF" 2>/dev/null | grep -viE '127\.0\.0\.1' | head -n 6)
+            if [ -n "$mgmt_snip" ]; then
+                echo -e "\e[33m  [POSTURE] Management (GUI/SSH) enabled on SNIP/VIP:\e[0m"
+                echo "$mgmt_snip" | awk '{ print "    - " $4 " (" $0 ")" }' | cut -c1-120
+            fi
+        fi
+
+        # 5. Management Logins (auth.log*) & High-Risk CLI Commands (ns.log*)
+        echo -e "\n\e[1;36m[5. Management Logins (auth.log*) & High-Risk CLI Audit]:\e[0m"
+        if [ -d "$sroot/var/log" ]; then
+            _ns_spin_start "nssec: scanning newest auth.log* for SSH/GUI logins"
+            local auth_files=() af
+            while IFS= read -r af; do [ -n "$af" ] && auth_files+=("$af"); done < <(_ns_collect_logs "$sroot/var/log" 3 "auth.log")
+            local FAIL_AUTH="" SUCC_AUTH=""
+            if [ ${#auth_files[@]} -gt 0 ]; then
+                FAIL_AUTH=$(LC_ALL=C zgrep -ihE "Failed password|authentication error" "${auth_files[@]}" 2>/dev/null | grep -oE "for [a-zA-Z0-9_-]+ from [0-9\.]+" | sort | uniq -c | sort -nr | head -n 10)
+                SUCC_AUTH=$(LC_ALL=C zgrep -ihE "Accepted password|session opened|Accepted publickey" "${auth_files[@]}" 2>/dev/null | grep -oE "for [a-zA-Z0-9_-]+ from [0-9\.]+" | sort | uniq -c | sort -nr | head -n 10)
+            fi
+            _ns_spin_stop
+            echo "  [FAILED SSH/GUI Attempts (Count | User/IP)]:"
+            [ -n "$FAIL_AUTH" ] && echo "$FAIL_AUTH" | sed 's/^/    /' || echo "    -> No failures found."
+            echo "  [SUCCESSFUL SSH/GUI Logins (Count | User/IP)]:"
+            [ -n "$SUCC_AUTH" ] && echo "$SUCC_AUTH" | sed 's/^/    /' || echo "    -> No successful logins found."
+
+            # High-risk CLI commands & Gateway/Citrix-Bleed/WAF signals from newest ns.log*
+            local nsl_files=() nf
+            while IFS= read -r nf; do [ -n "$nf" ] && nsl_files+=("$nf"); done < <(_ns_collect_logs "$sroot/var/log" 2 "ns.log")
+            if [ ${#nsl_files[@]} -gt 0 ]; then
+                _ns_spin_start "nssec: scanning newest ns.log* for risky CLI, AAA & exploit probes"
+                local risky_cli
+                risky_cli=$(LC_ALL=C zgrep -HinE 'CMD_EXECUTED.*(add system user|set system user|bind system user|shell[[:space:]]|rm -rf)' "${nsl_files[@]}" 2>/dev/null | LC_ALL=C sed 's|^/[^:]*/||' | cut -c1-260 | tail -n 8)
+                if [ -n "$risky_cli" ]; then
+                    echo "  [High-Risk CLI Commands (CMD_EXECUTED)]:"
+                    echo "$risky_cli" | sed 's/^/    /'
+                fi
+
+                echo -e "\n\e[1;36m[6. Gateway / AAA Brute-Force & Exploit / WAF Signals (newest ns.log*)]:\e[0m"
+                local VPN_FAIL
+                VPN_FAIL=$(LC_ALL=C zgrep -ih "LOGIN_FAILED" "${nsl_files[@]}" 2>/dev/null | grep -oE "User [^ ]+ - Client_ip [0-9\.]+" | sort | uniq -c | sort -nr | head -n 10)
+                echo "  [Top 10 Gateway/AAA LOGIN_FAILED]:"
+                [ -n "$VPN_FAIL" ] && echo "$VPN_FAIL" | sed 's/^/    /' || echo "    -> No Gateway login failures found."
+
+                local bleed_cnt waf_cnt bot_cnt
+                bleed_cnt=$(LC_ALL=C zgrep -ic '/oauth/idp/\.well-known/openid-configuration' "${nsl_files[@]}" 2>/dev/null | awk '{s+=$1} END {print s+0}')
+                waf_cnt=$(LC_ALL=C zgrep -cE 'APPFW_.*(BLOCKED|DROPPED|VIOLATION)' "${nsl_files[@]}" 2>/dev/null | awk '{s+=$1} END {print s+0}')
+                bot_cnt=$(LC_ALL=C zgrep -cE 'BOT_.*_BLOCKED' "${nsl_files[@]}" 2>/dev/null | awk '{s+=$1} END {print s+0}')
+                if [ "$bleed_cnt" -gt 0 ]; then
+                    sec_flags=$((sec_flags + 1))
+                    echo -e "\e[31m  [EXPLOIT PROBE] /oauth/idp/.well-known/openid-configuration hits: $bleed_cnt (check CVE-2023-4966)\e[0m"
+                fi
+                echo "  [WAF / Bot Attack Telemetry] AppFW blocks: $waf_cnt | Bot blocks: $bot_cnt"
+                _ns_spin_stop
+            fi
+        else
+            echo "  -> No var/log directory found."
+        fi
+
+        echo -e "\n-----------------------------------------------------------------------"
+        if [ "$sec_flags" -eq 0 ]; then
+            echo -e "\e[32m  [NSSEC VERDICT: ALL CLEAR] Zero high-confidence IOCs flagged.\e[0m"
+        else
+            echo -e "\e[31m  [NSSEC VERDICT: REVIEW REQUIRED] $sec_flags high-signal security finding(s) above.\e[0m"
+        fi
+        echo ""
+    } | _nspage
 }
 
 # --------------------------------------------------------------------
@@ -1642,7 +1827,7 @@ nsnotice() {
     esac
     _ns_ctx || return 1
     echo -e "\n\e[1m[Hunting Monitor UP/DOWN Flaps in /var/log/notice.log*...]\e[0m"
-    find "$_NS_ROOT/var/log" -maxdepth 1 -name "notice.log*" -exec zgrep -HinE "DOWN|UP" {} + 2>/dev/null | grep -iE "monitor|service|server" | grep -i -- "${1:-.}" | _nspage
+    find "$_NS_ROOT/var/log" -maxdepth 1 -name "notice.log*" -exec zgrep -HinE "EVENT DEVICE(UP|DOWN)|MON_PROBE" {} + 2>/dev/null | grep -viE "ns_cleanup|telemetry_orchestrator" | grep -i -- "${1:-.}" | _nspage
 }
 
 nswaf() {
