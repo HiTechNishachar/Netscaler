@@ -101,7 +101,7 @@ nsshow() {
 
     local OUTDIR
     OUTDIR=$(_ns_case_triage_dir --mkdir)
-    local OUTFILE="$OUTDIR/02_show_triage.txt"
+    local OUTFILE="$OUTDIR/${_NS_FILE_PREFIX}_02_show_triage.txt"
     local BTYPE="$_NS_TYPE"
     local RUN_CWD="$_NS_ROOT"
     local CMDS=()
@@ -244,9 +244,20 @@ nsshow() {
 
         local total_elapsed=$((SECONDS - start_sec))
 
+        local upstream_err=0
         if [ "$skipped" -eq 0 ] && [ "$timed_out" -eq 0 ]; then
             if [ -s "$raw_out" ]; then
                 LC_ALL=C grep -a -vE "SyntaxWarning:|sdx_matched_bug_report" "$raw_out" | _ns_strip_ansi > "$tmp_out"
+            fi
+            if [ -s "$tmp_out" ] && grep -q "Traceback (most recent call last):" "$tmp_out" 2>/dev/null; then
+                upstream_err=1
+                local err_tail
+                err_tail=$(grep -v '^[[:space:]]*$' "$tmp_out" 2>/dev/null | tail -n 1)
+                {
+                    echo "[UPSTREAM SHOW BUG] '$cmd' crashed inside the server's show binary (not a bundle error)."
+                    echo "  Exception : ${err_tail:-Python Traceback}"
+                    echo "  Note      : Full traceback truncated cleanly by nsshow wrapper."
+                } > "$tmp_out"
             fi
             if [ ! -s "$tmp_out" ]; then
                 local raw_sz
@@ -294,6 +305,8 @@ nsshow() {
                 { printf "\r  [%d/%d] [SKIP]    %-24s (skipped at %ds)                      \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/tty; } 2>/dev/null || true
             elif [ "$timed_out" -eq 1 ]; then
                 { printf "\r  [%d/%d] [TIMEOUT] %-24s (killed at %ds)                       \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/tty; } 2>/dev/null || true
+            elif [ "$upstream_err" -eq 1 ]; then
+                { printf "\r  [%d/%d] [UPSTREAM]%-24s (show script crash caught at %ds)      \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/null 2>&1 || printf "\r  [%d/%d] [UPSTREAM] %-23s (show crash caught at %ds)           \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/tty; } 2>/dev/null || true
             else
                 { printf "\r  [%d/%d] [DONE]    %-24s (%ds)                                  \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/tty; } 2>/dev/null || true
             fi
@@ -361,7 +374,7 @@ nstriage() {
     local t_start=$SECONDS
     local OUTDIR
     OUTDIR=$(_ns_case_triage_dir --mkdir)
-    local REPORT="$OUTDIR/01_nstriage_report.txt"
+    local REPORT="$OUTDIR/${_NS_FILE_PREFIX}_01_nstriage_report.txt"
     local TMP_RPT
     TMP_RPT=$(mktemp "/tmp/ns_triage.XXXXXX")
 
@@ -905,7 +918,7 @@ nstriage() {
 
             local MON_FAIL=""
             if [ ${#LOG_NOT[@]} -gt 0 ]; then
-                MON_FAIL=$(zgrep -HinE "DOWN|UP" "${LOG_NOT[@]}" 2>/dev/null | grep -iE "monitor|service|server" | tail -n 8)
+                MON_FAIL=$(LC_ALL=C zgrep -HinE "EVENT DEVICE(UP|DOWN)|MON_PROBE" "${LOG_NOT[@]}" 2>/dev/null | LC_ALL=C grep -viE "ns_cleanup|telemetry_orchestrator" | LC_ALL=C sed 's|^/[^:]*/||' | tail -n 8)
             fi
             [ -n "$MON_FAIL" ] && echo -e "\e[33m[Monitor Flaps]:\e[0m\n$MON_FAIL" || echo " -> Monitors: No recent UP/DOWN flaps in notice.log*."
 
@@ -1134,7 +1147,8 @@ _nsdeep_run_node() {
 
     echo -e "\n\e[1;36m================================================================================\e[0m"
     echo -e "\e[1m  NSDEEP DOSSIER [$mode_lbl] -> $BNAME [$BTYPE]\e[0m"
-    echo -e "  Output Folder : \e[32m$OUTDIR\e[0m"
+    echo -e "  Output Folder : \e[32m$OUTDIR\e[0m
+  File Prefix   : \e[36m${_NS_FILE_PREFIX}_\e[0m"
     echo -e "\e[1;36m================================================================================\e[0m"
 
     # --- STEP 1: 01_nstriage_report.txt ---
@@ -1158,7 +1172,7 @@ _nsdeep_run_node() {
     else
         {
             echo "PHASE 2 SHOW TRIAGE SKIPPED: 'show' utility not installed on this host."
-        } > "$OUTDIR/02_show_triage.txt"
+        } > "$OUTDIR/${_NS_FILE_PREFIX}_02_show_triage.txt"
         printf " SKIPPED (no 'show' binary)\n"
     fi
 
@@ -1235,7 +1249,7 @@ _nsdeep_run_node() {
         _inv_add "REBOOTS & PANICS (nsboot)" nsboot
     fi
 
-    _ns_write_with_toc "$OUTDIR/03_system_inventory.txt" "03 SYSTEM INVENTORY ($BNAME | $BTYPE)" "$inv_meta" "$inv_body" "$inv_toc"
+    _ns_write_with_toc "$OUTDIR/${_NS_FILE_PREFIX}_03_system_inventory.txt" "03 SYSTEM INVENTORY ($BNAME | $BTYPE)" "$inv_meta" "$inv_body" "$inv_toc"
     rm -f "$inv_meta" "$inv_body" "$inv_toc"
     _ns_spin_stop
     if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [3/%d] Generating 03_system_inventory.txt (TOC + Overview Suite)..." "$total_steps" >/dev/tty; } 2>/dev/null || true; fi
@@ -1317,7 +1331,7 @@ _nsdeep_run_node() {
         _log_dedup_section "APPFW & BOT BLOCKS (ns.log*)" "$vld" "APPFW_[A-Z_]+|BOT_[A-Z_]+" "" "ns.log"
         _log_dedup_section "AAA / SAML / LDAP / LOGIN / EPA (ns.log*)" "$vld" "LOGIN_FAILED|SAML|LDAP|EPA_FAIL|AAA" "CMD_EXECUTED" "ns.log"
         _log_dedup_section "SSLVPN / STA / ICA (ns.log* & nsvpn.log*)" "$vld" "sslvpn|STA ticket|ICA|VPN_|LOGIN_FAILED" "CMD_EXECUTED" "ns.log" "nsvpn.log"
-        _log_dedup_section "MONITOR & SERVICE FLAPS (notice.log*)" "$vld" "(DOWN|UP).*(monitor|service|server)|(monitor|service|server).*(DOWN|UP)" "" "notice.log"
+        _log_dedup_section "MONITOR & SERVICE FLAPS (notice.log*)" "$vld" "EVENT DEVICE(UP|DOWN)|MON_PROBE" "ns_cleanup|telemetry_orchestrator" "notice.log"
         _log_dedup_section "HTTP 5xx ERRORS (httperror*.log*)" "$vld" " 5[0-9]{2} " "" "httperror.log" "httperror-vpn.log"
         _log_dedup_section "NITRO API ERRORS (nitro.log*)" "$vld" '"severity":[[:space:]]*"ERROR"|"errorcode":|fail|error' 'Status "Success"|"errorcode":[[:space:]]*0' "nitro.log"
         _log_dedup_section "SYSTEM / KERNEL / HA / ARP (messages*)" "$vld" "panic|core dumped|exited on signal|Version Mismatch|PARTIAL_FAIL|failover|duplicate IP|moved from|grace period|license.*expired" "" "messages"
@@ -1327,7 +1341,7 @@ _nsdeep_run_node() {
         local mps_noise='\[Debug\]|"errorcode":[[:space:]]*0|"severity":[[:space:]]*"NONE"|event_failureobj|client_error_count|isSSLError[[:space:]]*:[[:space:]]*false|error_code:[[:space:]]*0|failed condition check|servererrorpage\.aspx'
         if [ "$BTYPE" = "ADM_AGENT" ]; then
             _log_dedup_section "CLOUD AGENT ERRORS (mps_cloudagent.log*)" "$mld" "\[Error\]|\[FATAL\]|errorcode:|AgentMsgRouterClient|disconnect|proxy|ssl|tls| (407|502|503) " "$mps_noise" "mps_cloudagent.log"
-            _log_dedup_section "AGENT SELF-HEALING, TIME-SYNC & REGISTRATION" "$mld" "error|fail|exception|crash|restart|timeout|skew|drift" "$mps_noise" "agent_self_healing.log" "register_agent_cloud.py.log" "agent_upgrade.log" "agent_diag*.log*" "agent_time_sync*.log*"
+            _log_dedup_section "AGENT SELF-HEALING, TIME-SYNC & REGISTRATION" "$mld" "ERROR|WARN|FAIL|CRITICAL|exception|Traceback|crash|restart|timeout|skew|drift" "${mps_noise}|\[INFO\]" "agent_self_healing.log" "register_agent_cloud.py.log" "agent_upgrade.log" "agent_diag*.log*" "agent_time_sync*.log*"
         fi
         _log_dedup_section "SDC ERRORS (var/sdc/log/sdc.log*)" "$sroot/var/sdc/log" "\[ERROR\]|\[CRITICAL\]|Exception|Traceback|fail" "$mps_noise" "sdc.log"
         _log_dedup_section "TELEMETRY & FORWARDERS (nstelemetry.log*, tlmy_*)" "$mld" "ERROR|FATAL|Traceback|fail| (401|403|407|502|503) |proxy|ssl|tls|timeout" "$mps_noise" "nstelemetry.log" "tlmy_forwarder.py.log" "tlmy_insights_forwarder.py.log" "console_tlmy_download.py.log" "service_tlmy_diagnostics.py.log"
@@ -1355,7 +1369,7 @@ _nsdeep_run_node() {
         } >> "$log_body"
     fi
 
-    _ns_write_with_toc "$OUTDIR/04_recent_logs.txt" "04 RECENT LOGS & SMART DEDUP ($BNAME | $BTYPE)" "$log_meta" "$log_body" "$log_toc"
+    _ns_write_with_toc "$OUTDIR/${_NS_FILE_PREFIX}_04_recent_logs.txt" "04 RECENT LOGS & SMART DEDUP ($BNAME | $BTYPE)" "$log_meta" "$log_body" "$log_toc"
     rm -f "$log_meta" "$log_body" "$log_toc"
     if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [4/%d] Generating 04_recent_logs.txt (Smart Dedup, max %d rot / %d raw)..." "$total_steps" "$max_rot" "$max_raw" >/dev/tty; } 2>/dev/null || true; fi
     printf " DONE (%ds)\n" "$((SECONDS - s4))"
@@ -1365,7 +1379,7 @@ _nsdeep_run_node() {
         local s5=$SECONDS
         printf "  [5/%d] Generating 05_config_diff.txt (Full Saved vs Running Diff)..." "$total_steps"
         _ns_spin_start "[5/$total_steps] Diffing saved ns.conf vs running config (nsdiff -f)"
-        _NS_REC_ACTIVE=1 _NS_SPIN_LOCK=1 nsdiff -f 2>&1 | _ns_strip_ansi > "$OUTDIR/05_config_diff.txt"
+        _NS_REC_ACTIVE=1 _NS_SPIN_LOCK=1 nsdiff -f 2>&1 | _ns_strip_ansi > "$OUTDIR/${_NS_FILE_PREFIX}_05_config_diff.txt"
         _ns_spin_stop
         if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [5/%d] Generating 05_config_diff.txt (Full Saved vs Running Diff)..." "$total_steps" >/dev/tty; } 2>/dev/null || true; fi
         printf " DONE (%ds)\n" "$((SECONDS - s5))"
