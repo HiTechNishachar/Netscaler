@@ -1,0 +1,99 @@
+================================================================================
+SAMPLE DIRECTORY STRUCTURE: NETSCALER FULL BACKUP (BACKUP_FULL)
+================================================================================
+Toolkit Detection Type : BACKUP_FULL (Priority #5 in _ns_detect_type)
+Detection Fingerprint  : nsbackup.txt + nsconfig/ns.conf + (nsconfig/ssl/ OR nsconfig/license/)
+Typical Archive Source : System -> Backup and Restore -> Full Backup (.tgz)
+Auto-Descend Support   : Extracts into ./backup/ -- toolkit auto-descends from wrapper dir
+nsdeep Output Files    : 01_nstriage_report.txt, 03_system_inventory.txt, 05_config_diff.txt
+                         (cleanly skips 02_show_triage.txt & 04_recent_logs.txt)
+================================================================================
+
+<extracted_backup_wrapper>/
+└── backup/
+    ├── nsbackup.txt                         # [MARKER] Backup metadata (level=2/3 full, user, NS build, epoch)
+    ├── netscaler/
+    │   └── vsr.htm
+    ├── nsconfig/
+    │   ├── ns.conf                          # [PRIMARY] Active saved config
+    │   ├── ns.conf.0 .. ns.conf.4           # Last 5 saved config snapshots (auto-diffed by nsdiff -f!)
+    │   ├── ns.conf.bak                      # Backup config copy
+    │   ├── ns.conf.NS14.1-17.38             # Pre-upgrade snapshot(s) (auto-diffed by nsdiff -f!)
+    │   ├── ns.conf.NS14.1-66.59             # Latest pre-upgrade snapshot -> ns.conf diff
+    │   ├── unified.conf                     # Unified config export (selectable in interactive nsdiff)
+    │   ├── .F1.key / .F2.key / .skf         # [RESTORE KEYS] Config decryption keys (verified by nsaudit --backup)
+    │   ├── .nscfg_hostuid / .nscfg_hostuuid / .nshostuuid   # Appliance identity UUIDs
+    │   ├── .callhome.conf                   # CallHome configuration
+    │   ├── admautoreg.state                 # NetScaler Console (ADM) auto-registration state
+    │   ├── admparam.conf                    # Console parameters
+    │   ├── ctx_licensing_paths.conf         # Licensing path mappings
+    │   ├── mgmtlogcfg.json                  # Management logging configuration
+    │   ├── ntp.conf                         # NTP servers (checked by sysinfo & nsaudit)
+    │   ├── rc.netscaler                     # Startup hooks (checked by nssec & nsaudit)
+    │   ├── snmpd.conf & snmpd.0..6.conf     # SNMP config + history
+    │   ├── ZebOS.conf & ZebOS.conf.0..4     # Dynamic routing (BGP/OSPF/RIP) + history
+    │   ├── updated_signatures.xml           # AppFW signatures XML (~2.8 MB)
+    │   ├── updated_bot_signatures.json      # Bot Management signatures JSON (~894 KB)
+    │   ├── updated_bot_ids                  # Bot IDs database (~2.9 MB)
+    │   ├── apispec/netscaler/default/       # Encrypted API specs (aaatm, auth, edge, mgmt-gui, vpn, web)
+    │   ├── dns/ & dnskey_bkp/               # DNS zone & DNSSEC key backups
+    │   ├── fips/                            # FIPS HSM config (if applicable)
+    │   ├── htmlinjection/ens/               # Custom prebody.js / postbody.js (scanned by nssec)
+    │   ├── keys/updated/                    # KEK rotation history (F1_*.key, F2_*.key)
+    │   ├── krb/                             # Kerberos keytab files for KCD authentication
+    │   ├── license/                         # [FULL LAS AUDIT] Inspected by nslic & nsaudit
+    │   │   ├── .laslicinfo                  # LAS JSON entitlement (CCID, OrgID, PEM, lsbuild, activationtype)
+    │   │   ├── .platformid                  # Appliance platform identifier (displayed in sysinfo)
+    │   │   ├── las_cert.pem                 # LAS client cert (active openssl expiry check in nslic/nstriage!)
+    │   │   ├── offline_activation_blob      # Offline LAS activation blob
+    │   │   ├── offline_signdata             # Offline LAS signature data
+    │   │   ├── ns_offline_activation_request.json
+    │   │   ├── *_activation_request.tgz / offline_token_*_activation.blob.tgz
+    │   │   ├── las_key_pair/                # activation_private_key.pem, activation_public_key.pem, device_hmac
+    │   │   ├── ssl/                         # BaltimoreCyberTrustRoot*.cert, cis.citrix.com.pem
+    │   │   ├── xml/                         # manifest.xml, report.xml
+    │   │   └── (*.lic if present)           # Legacy .lic files (flagged as 14.1-66.x+ upgrade blocker!)
+    │   ├── loginschema/LoginSchema/         # 40+ built-in & custom nFactor LoginSchema XMLs (verified by nsaudit --aaa)
+    │   ├── monitors/                        # Custom Perl/script monitors
+    │   ├── nstemplates/                     # Application / entity templates
+    │   ├── ssh/                             # SSH host keys (rsa/ecdsa/dsa) & authorized_keys (audited by nssec)
+    │   ├── ssl/                             # [OFFLINE OPENSSL AUDIT] Inspected directly by nscerts & nsaudit!
+    │   │   ├── adc-root-certs.crt           # Built-in root CA bundle
+    │   │   ├── ns-root.* / ns-server.* / ns-sftrust.*   # Internal & StoreFront trust certs/keys
+    │   │   ├── (<customer>.crt / .pem / .key)           # Customer certs & keys (expiry, SHA-1 & key-match checked!)
+    │   │   └── certbundle/
+    │   │       └── trusted_root_certs.pem
+    │   └── testlicense/
+    └── var/
+        ├── analytics_conf/                  # HEC / Splunk / Elastic export schemas
+        ├── download/                        # Downloaded custom assets
+        ├── learnt_data/                     # AppFW learned data
+        ├── metrics_conf/                    # Telemetry metric schemas
+        ├── netscaler/
+        │   ├── locdb/                       # GeoIP database
+        │   ├── logon/themes/                # Gateway portal themes (Default, EULA, Greenbubble, X1, custom -- scanned by nssec!)
+        │   └── ssl/                         # Additional SSL artifacts
+        ├── nextgen/
+        ├── nslog/asl/                       # AppFW session counters (total_sessions, total_xml_requests.db)
+        ├── nstemplates/                     # Template deployment files
+        └── vpn/                             # Gateway themes, bookmarks & customizations (scanned by nssec!)
+            ├── bookmark/
+            ├── theme/
+            ├── themes/{default,nsdefaulttheme}/
+            ├── vpn/
+            └── vpns/
+
+--------------------------------------------------------------------------------
+WHAT IS NOT INCLUDED IN A FULL BACKUP (vs. Full Support Bundle):
+  - No runtime diagnostics (shell/, showcmds.txt, df-akin.out, top-b.out, ps-aluxHwr.out)
+  - No runtime logs (var/log/ns.log*, messages*, notice.log*, nitro.log*, httperror*.log*)
+  - No telemetry counters (var/nslog/newnslog*) or crash dumps (var/core/*, var/crash/*)
+
+RECOMMENDED TOOLKIT COMMANDS ON BACKUP_FULL:
+  - nsdeep -q            -> Generates 01_nstriage_report.txt + 03_system_inventory.txt + 05_config_diff.txt
+  - nscerts              -> Runs OFFLINE openssl audit on nsconfig/ssl/ (expiry, SHA-1, missing files & key mismatch!)
+  - nslic                -> Decodes .laslicinfo JSON, checks las_cert.pem expiry & flags legacy .lic blockers
+  - nsaudit              -> Full upgrade/classic-policy, dangling bindings, nFactor/LoginSchema XML, ZebOS & restore-key audit
+  - nsdiff -f            -> Diffs ns.conf.0 -> ns.conf AND latest pre-upgrade ns.conf.NS* -> ns.conf
+  - nssec                -> Scans logon/vpn themes, htmlinjection, rc.netscaler, SSH keys & config security posture
+================================================================================

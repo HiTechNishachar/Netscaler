@@ -1,0 +1,71 @@
+================================================================================
+SAMPLE DIRECTORY STRUCTURE: NETSCALER BASIC BACKUP (BACKUP_BASIC)
+================================================================================
+Toolkit Detection Type : BACKUP_BASIC (Priority #6 in _ns_detect_type)
+Detection Fingerprint  : nsbackup.txt + nsconfig/ns.conf (WITHOUT nsconfig/ssl/ or nsconfig/license/)
+Typical Archive Source : System -> Backup and Restore -> Basic Backup (.tgz)
+Auto-Descend Support   : Extracts into ./backup/ -- toolkit auto-descends from wrapper dir
+nsdeep Output Files    : 01_nstriage_report.txt, 03_system_inventory.txt (cleanly skips 02_show & 04_logs)
+================================================================================
+
+<extracted_backup_wrapper>/
+└── backup/
+    ├── nsbackup.txt                         # [MARKER] Backup metadata (level=1/basic, user, NS build, epoch)
+    ├── netscaler/
+    │   └── vsr.htm                          # Basic NetScaler web/VSR HTML resource
+    ├── nsconfig/
+    │   ├── ns.conf                          # [PRIMARY] Saved NetScaler config (nsaudit, nsips, nslist, nscerts -b)
+    │   ├── admparam.conf                    # NetScaler Console (ADM) registration parameters
+    │   ├── ntp.conf                         # NTP server & auth config (critical for SAML/Kerberos/LAS skew checks)
+    │   ├── rc.netscaler                     # Boot-time startup hooks (checked by nssec & nsaudit for persistence)
+    │   ├── snmpd.conf                       # SNMP daemon community/v3 & trap targets
+    │   ├── ZebOS.conf                       # Dynamic routing config (BGP / OSPF / RIP -- parsed by nsaudit)
+    │   ├── updated_signatures.xml           # AppFW signatures XML (~2.8 MB; currency checked by nsaudit)
+    │   ├── dns/                             # Custom DNS zone/config files (if present)
+    │   ├── monitors/                        # Custom Perl/script health monitors (if present)
+    │   └── keys/
+    │       └── updated/
+    │           ├── F1_YYYY_MM_DD_HH_MM_SS.key   # Master KEK rotation history (F1)
+    │           └── F2_YYYY_MM_DD_HH_MM_SS.key   # Master KEK rotation history (F2)
+    └── var/
+        ├── analytics_conf/                  # HEC / Splunk / Elastic JSON analytics export schemas
+        │   ├── auditlog_schema_generator_for_hec_export.py
+        │   ├── citrixaot.json
+        │   ├── elastic_format.txt
+        │   ├── JSON_fields.txt
+        │   └── splunk_format.txt
+        ├── download/                        # Downloaded custom assets (empty in default basic backup)
+        ├── learnt_data/                     # AppFW learned rules DB (if present)
+        ├── metrics_conf/                    # Telemetry metric schema definitions (schema.json, reference_schema.json)
+        ├── netscaler/
+        │   └── locdb/                       # GeoIP / location database directory
+        ├── nextgen/
+        ├── nslog/
+        │   └── asl/                         # NOTE: Present in backups! Checked AFTER nsbackup.txt so not misread as ADC
+        │       ├── total_sessions
+        │       └── total_xml_requests.db
+        ├── nstemplates/                     # Application / entity / report deployment templates
+        │   ├── ns_ftu_resource.json
+        │   ├── applications/deployment_files/
+        │   ├── entities/lb vserver/deployment_files/
+        │   └── reports/
+        └── vpn/                             # Gateway folders (empty in Basic Backup; populated in Full Backup)
+            ├── bookmark/
+            ├── vpn/
+            └── vpns/
+
+--------------------------------------------------------------------------------
+WHAT IS NOT INCLUDED IN A BASIC BACKUP (vs. Full Backup / Support Bundle):
+  - No nsconfig/ssl/ certs or private keys (no offline openssl cert/key verification)
+  - No nsconfig/license/ (.laslicinfo, las_cert.pem, offline blobs, .lic files)
+  - No config history (ns.conf.0..4, ns.conf.NS*, unified.conf)
+  - No LoginSchema XMLs, portal themes, SSH host keys, or .F1/.F2/.skf restore keys
+  - No runtime data (shell/, showcmds.txt, var/log/*, var/nslog/newnslog*, var/core/*)
+
+RECOMMENDED TOOLKIT COMMANDS ON BACKUP_BASIC:
+  - nsdeep -q            -> Generates 01_nstriage_report.txt + 03_system_inventory.txt
+  - nsaudit              -> Upgrade/classic-policy blockers, dangling SSL/CS/LB, nFactor/SAML/LDAP, ZebOS, NTP
+  - nsips / nslist       -> Quote-aware IPv4/IPv6/GSLB topology & Wireshark filters
+  - nscerts -b           -> Certificate chains (link ssl certKey) & vServer SSL bindings from ns.conf
+  - nssec                -> Config security posture (users, weak TLS, SNIP mgmt) & rc.netscaler persistence
+================================================================================
