@@ -146,10 +146,13 @@ nsshow() {
     local mode_lbl="FULL"
     [ "$FAST_MODE" -eq 1 ] && mode_lbl="FAST"
 
-    _ns_tty "\n\e[1m=======================================================================\e[0m"
-    _ns_tty "\e[1m [PHASE 2: 'show' SUITE ($mode_lbl) -- DETECTED: $BTYPE ($TOTAL CHECKS)] \e[0m"
-    _ns_tty "\e[1m=======================================================================\e[0m"
-    _ns_tty "[*] Saving to: $OUTFILE | CWD: $(basename "$RUN_CWD") | Press 's' to skip a slow check."
+    local show_quiet="${_NS_SHOW_QUIET:-0}"
+    if [ "$show_quiet" != "1" ]; then
+        _ns_tty "\n\e[1m=======================================================================\e[0m"
+        _ns_tty "\e[1m [PHASE 2: 'show' SUITE ($mode_lbl) -- DETECTED: $BTYPE ($TOTAL CHECKS)] \e[0m"
+        _ns_tty "\e[1m=======================================================================\e[0m"
+        _ns_tty "[*] Saving to: $OUTFILE | CWD: $(basename "$RUN_CWD") | Press 's' to skip a slow check."
+    fi
 
     local show_bin
     show_bin=$(command -v show 2>/dev/null || echo "show")
@@ -169,7 +172,7 @@ nsshow() {
     local idx=0
     local spin='|/-\'
     local has_tty=0
-    [ -t 0 ] && [ -r /dev/tty ] && has_tty=1
+    [ "$show_quiet" != "1" ] && [ -t 0 ] && [ -r /dev/tty ] && has_tty=1
     local max_wait="${NS_SHOW_TIMEOUT:-0}"
     local active_pid=""
     local aborted=0
@@ -306,7 +309,7 @@ nsshow() {
             elif [ "$timed_out" -eq 1 ]; then
                 { printf "\r  [%d/%d] [TIMEOUT] %-24s (killed at %ds)                       \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/tty; } 2>/dev/null || true
             elif [ "$upstream_err" -eq 1 ]; then
-                { printf "\r  [%d/%d] [UPSTREAM]%-24s (show script crash caught at %ds)      \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/null 2>&1 || printf "\r  [%d/%d] [UPSTREAM] %-23s (show crash caught at %ds)           \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/tty; } 2>/dev/null || true
+                { printf "\r  [%d/%d] [UPSTREAM] %-23s (show crash caught at %ds)           \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/tty; } 2>/dev/null || true
             else
                 { printf "\r  [%d/%d] [DONE]    %-24s (%ds)                                  \n" "$idx" "$TOTAL" "$cmd" "$total_elapsed" >/dev/tty; } 2>/dev/null || true
             fi
@@ -314,7 +317,7 @@ nsshow() {
     done
     trap - INT
 
-    _ns_tty "\n[*] Phase 2 complete. Saved to: $OUTFILE"
+    [ "$show_quiet" != "1" ] && _ns_tty "\n[*] Phase 2 complete. Saved to: $OUTFILE"
     if [ "$NO_PROMPT" -eq 0 ] && [ "$has_tty" -eq 1 ] && [ -t 1 ] && [ "${_NS_REC_ACTIVE:-0}" != "1" ]; then
         local open_choice=""
         read -r -p "Open $OUTFILE in less now? [y/N] ('/>>>' jumps sections, 'q' quits): " open_choice </dev/tty 2>/dev/null || open_choice=""
@@ -383,6 +386,7 @@ nstriage() {
     local SC_TELEM=""
     local sroot="${_NS_SVM_ROOT:-$_NS_ROOT}"
 
+    trap '_ns_spin_stop; rm -f "$TMP_RPT"; trap - INT; return 130' INT
     _step() {
         _ns_spin_start "[nstriage $1] $2"
     }
@@ -401,6 +405,60 @@ nstriage() {
 
         _step "1/9" "Gathering system dashboard"
         sysinfo
+
+        # ====================================================================
+        # BRANCH C: BACKUPS (FULL / BASIC) & STANDALONE NS.CONF (STATIC AUDIT)
+        # ====================================================================
+        if [ "$_NS_TYPE" = "BACKUP_FULL" ] || [ "$_NS_TYPE" = "BACKUP_BASIC" ] || [ "$_NS_TYPE" = "NSCONF" ]; then
+            RUN_SHOW=0
+            SC_TELEM="N/A|Static config/backup mode (no runtime logs)"
+
+            _step "3/9" "Running static config & upgrade readiness audit (nsaudit)"
+            if type nsaudit >/dev/null 2>&1; then
+                _NS_REC_ACTIVE=1 _NS_SPIN_LOCK=1 nsaudit
+                while IFS='|' read -r sev msg; do
+                    [ -z "$msg" ] && continue
+                    [ "$sev" = "CRIT" ] && SC_CRIT+=("$msg")
+                    [ "$sev" = "WARN" ] && SC_WARN+=("$msg")
+                done < <(_NS_REC_ACTIVE=1 _NS_SPIN_LOCK=1 nsaudit --scorecard 2>/dev/null)
+            fi
+
+            if [ "$_NS_TYPE" = "BACKUP_FULL" ]; then
+                _step "6/9" "Running offline openssl SSL & LAS license audit"
+                echo -e "\n\e[1m[!] OFFLINE SSL CERTIFICATE AUDIT (nsconfig/ssl/)\e[0m"
+                echo "-----------------------------------------------------------------------"
+                local b_cert_out
+                b_cert_out=$(_NS_REC_ACTIVE=1 _NS_SPIN_LOCK=1 nscerts 2>/dev/null)
+                echo "$b_cert_out"
+                if echo "$b_cert_out" | grep -q "\[EXPIRED\]"; then
+                    SC_CRIT+=("Expired SSL certificate(s) verified via offline openssl in nsconfig/ssl/")
+                fi
+                if echo "$b_cert_out" | grep -q "\[KEY MISMATCH!\]"; then
+                    SC_CRIT+=("SSL certificate and private key mismatch detected in nsconfig/ssl/")
+                fi
+                if echo "$b_cert_out" | grep -q "\[WEAK SHA-1\]"; then
+                    SC_WARN+=("Weak SHA-1 SSL certificate(s) detected in nsconfig/ssl/")
+                fi
+
+                if [ -d "$_NS_ROOT/nsconfig/license" ]; then
+                    echo -e "\n\e[1m[!] OFFLINE LICENSING & LAS AUDIT (nsconfig/license/)\e[0m"
+                    echo "-----------------------------------------------------------------------"
+                    local b_lic_out
+                    b_lic_out=$(_NS_REC_ACTIVE=1 _NS_SPIN_LOCK=1 nslic 2>/dev/null)
+                    echo "$b_lic_out"
+                    echo "$b_lic_out" | grep -q "\[EXPIRED!\]" && SC_CRIT+=("nsconfig/license/las_cert.pem is EXPIRED")
+                    echo "$b_lic_out" | grep -q "\[EXPIRING <30 DAYS\]" && SC_WARN+=("nsconfig/license/las_cert.pem expires within 30 days")
+                fi
+            fi
+
+            _step "8/9" "Checking config security posture & persistence"
+            local b_sec_out
+            b_sec_out=$(_NS_REC_ACTIVE=1 _NS_SPIN_LOCK=1 nssec 2>/dev/null)
+            if echo "$b_sec_out" | grep -q "NSSEC VERDICT: REVIEW REQUIRED"; then
+                echo "$b_sec_out" | grep -E "\[SUSPICIOUS|\[REVIEW\]|NSSEC VERDICT"
+                SC_CRIT+=("Suspicious persistence or webshell file(s) flagged by nssec")
+            fi
+        else
 
         # --- 1. STORAGE, CORES & SYSTEM PANICS (CROSS-PLATFORM FreeBSD + Linux BLX) ---
         _step "2/9" "Checking disk space, cores & panics"
@@ -525,7 +583,15 @@ nstriage() {
             [ -n "$CORE_NOT_UP" ] && { echo "      [NOT UPLOADED] offline_analysis/core_not_uploaded.out present:"; head -n 5 "$CORE_NOT_UP" | sed 's/^/        /'; }
             [ -n "$CORES_PHYS" ]  && echo "$CORES_PHYS" | sed 's/^/      [FILE] /'
             [ -n "$CORES_LIST" ]  && echo "$CORES_LIST" | sed 's/^/      [INV]  /'
-            [ -n "$UNO_FILES" ]   && echo "$UNO_FILES"  | sed 's/^/      [UNO]  /'
+            if [ -n "$UNO_FILES" ]; then
+                echo "$UNO_FILES" | sed 's/^/      [UNO]  /'
+                local first_uno
+                first_uno=$(echo "$UNO_FILES" | head -n 1)
+                if [ -s "$first_uno" ]; then
+                    echo "      [UNO Crash Signature ($(basename "$first_uno"))]:"
+                    grep -iE 'signal|panic|crash|fault|assert|frame|#0|#1|#2|backtrace|reason|time' "$first_uno" 2>/dev/null | head -n 8 | sed 's/^/        /'
+                fi
+            fi
             local CORE_NAMES
             CORE_NAMES=$(printf '%s\n%s\n' "$CORES_PHYS" "$CORES_LIST" | awk 'NF > 0 { f = $NF; sub(/.*\//, "", f); if (f != "") print f }' | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//')
             SC_CRIT+=("Core/Crash dump(s) present: ${CORE_NAMES:-see Section 1}")
@@ -535,13 +601,19 @@ nstriage() {
                 CORE_TS=$(echo "$CORES_LIST" | grep -oE '(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[[:space:]]+[0-9]{1,2}[[:space:]]+[0-9]{2}:[0-9]{2}' | head -n 1)
                 [ -n "$CORE_TS" ] && CORE_TS_SRC="directory_listing.txt (appliance local)"
             fi
+            if [ -z "$CORE_TS" ] && [ -n "$UNO_FILES" ]; then
+                local uno_f1
+                uno_f1=$(echo "$UNO_FILES" | head -n 1)
+                CORE_TS=$(grep -oE '(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[[:space:]]+[0-9]{1,2}[[:space:]]+[0-9]{2}:[0-9]{2}' "$uno_f1" 2>/dev/null | head -n 1)
+                [ -n "$CORE_TS" ] && CORE_TS_SRC="$(basename "$uno_f1") (appliance local)"
+            fi
             if [ -z "$CORE_TS" ] && [ -d "$_NS_ROOT/bigfoot_analysis" ]; then
                 CORE_TS=$(grep -hiE "Failover due to crash at" "$_NS_ROOT"/bigfoot_analysis/failover_analysis* 2>/dev/null | grep -oE '(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[[:space:]]+[0-9]{1,2}[[:space:]]+[0-9]{2}:[0-9]{2}' | head -n 1)
                 [ -n "$CORE_TS" ] && CORE_TS_SRC="bigfoot failover_analysis (appliance local)"
             fi
             if [ -z "$CORE_TS" ] && [ -n "$CORES_PHYS" ]; then
-                CORE_TS=$(echo "$CORES_PHYS" | grep -E '\.gz$' | grep -oE '(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[[:space:]]+[0-9]{1,2}[[:space:]]+[0-9]{2}:[0-9]{2}' | head -n 1)
-                [ -n "$CORE_TS" ] && CORE_TS_SRC=".gz mtime (server TZ)"
+                CORE_TS=$(echo "$CORES_PHYS" | grep -oE '(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[[:space:]]+[0-9]{1,2}[[:space:]]+[0-9]{2}:[0-9]{2}' | head -n 1)
+                [ -n "$CORE_TS" ] && CORE_TS_SRC="core file mtime (server TZ)"
             fi
         else
             echo " -> Core Dumps: None found."
@@ -704,14 +776,37 @@ nstriage() {
 
             if [ -d "$_NS_ROOT/bigfoot_analysis" ]; then
                 local BF_HITS
-                BF_HITS=$(grep -HinE "failover|leak|high|critical|exceeded" "$_NS_ROOT"/bigfoot_analysis/failover_analysis* "$_NS_ROOT"/bigfoot_analysis/ns_memleak* "$_NS_ROOT"/bigfoot_analysis/highpecpu* 2>/dev/null | head -n 8)
+                BF_HITS=$(grep -HinE "failover|leak|high|critical|exceeded|limit" "$_NS_ROOT"/bigfoot_analysis/failover_analysis* "$_NS_ROOT"/bigfoot_analysis/ns_memleak* "$_NS_ROOT"/bigfoot_analysis/highpecpu* "$_NS_ROOT"/bigfoot_analysis/system_limits* 2>/dev/null | grep -viE 'no leak|0 exceeded|within limit|normal' | head -n 10)
                 [ -n "$BF_HITS" ] && echo -e "\e[33m[Bigfoot Highlights]:\e[0m\n$BF_HITS"
             fi
 
-            # MPX Hardware Health (IPMI sensors, SEL, PSU, SMART)
+            # MPX Hardware Health (Accurate IPMI status column + SMART raw attribute > 0 parsing)
             if _ns_has_glob "$_NS_ROOT/shell/ipmitool_*.out" || _ns_has_glob "$_NS_ROOT/shell/smartctl_*.out"; then
-                local mpx_hw_bad
-                mpx_hw_bad=$(grep -HinE "\|[[:space:]]*(cr|nc|nr)[[:space:]]*\||fault|fail|redundancy lost|power supply.*deassert|uncorrectable|reallocated|smart overall-health.*failed" "$_NS_ROOT"/shell/ipmitool_sensor_list.out "$_NS_ROOT"/shell/ipmitool_sel_elist.out "$_NS_ROOT"/shell/ipmitool_raw_AC_DC_PSU*.out "$_NS_ROOT"/shell/smartctl_*.out 2>/dev/null | grep -viE "0x00|no error|passed" | head -n 10)
+                local mpx_hw_bad=""
+                if [ -s "$_NS_ROOT/shell/ipmitool_sensor_list.out" ]; then
+                    local ipmi_s
+                    ipmi_s=$(grep -HinE "\|[[:space:]]*(cr|nc|nr|lcr|ucr|lnr|unr|critical|non-recoverable|degraded|fault|failed)[[:space:]]*(\||$)" "$_NS_ROOT/shell/ipmitool_sensor_list.out" 2>/dev/null | sed 's|^/[^:]*/||' | head -n 8)
+                    [ -n "$ipmi_s" ] && mpx_hw_bad="${mpx_hw_bad}${mpx_hw_bad:+$'\n'}${ipmi_s}"
+                fi
+                if [ -s "$_NS_ROOT/shell/ipmitool_sel_elist.out" ]; then
+                    local ipmi_sel
+                    ipmi_sel=$(grep -HinE "redundancy lost|power supply.*deassert|uncorrectable|critical|non-recoverable|overheat|ecc error" "$_NS_ROOT/shell/ipmitool_sel_elist.out" 2>/dev/null | sed 's|^/[^:]*/||' | tail -n 6)
+                    [ -n "$ipmi_sel" ] && mpx_hw_bad="${mpx_hw_bad}${mpx_hw_bad:+$'\n'}${ipmi_sel}"
+                fi
+                local sm_f
+                for sm_f in "$_NS_ROOT"/shell/smartctl_*.out; do
+                    [ -s "$sm_f" ] || continue
+                    local sm_bad
+                    sm_bad=$(awk -v fn="$(basename "$sm_f")" '
+                        /SMART overall-health/ && toupper($0) !~ /PASSED/ { printf "%s:%d:%s\n", fn, NR, $0 }
+                        /(Reallocated_Sector_Ct|Current_Pending_Sector|Offline_Uncorrectable|Reported_Uncorrect|Media_Wearout_Indicator)/ {
+                            if ($1 ~ /^[0-9]+$/ && $NF ~ /^[0-9]+$/ && ($NF + 0) > 0 && $2 != "Media_Wearout_Indicator") {
+                                printf "%s:%d:%s (RAW=%s)\n", fn, NR, $2, $NF
+                            }
+                        }
+                    ' "$sm_f" 2>/dev/null | head -n 6)
+                    [ -n "$sm_bad" ] && mpx_hw_bad="${mpx_hw_bad}${mpx_hw_bad:+$'\n'}${sm_bad}"
+                done
                 if [ -n "$mpx_hw_bad" ]; then
                     echo -e "\e[31m[MPX Hardware / IPMI / SMART Alerts]:\e[0m"
                     echo "$mpx_hw_bad" | sed 's/^/  /'
@@ -728,6 +823,17 @@ nstriage() {
             if [ -r "$_NS_ROOT/nsconfig/license/.laslicinfo" ]; then
                 echo "[LAS Info (.laslicinfo)]:"
                 _ns_parse_laslicinfo "$_NS_ROOT/nsconfig/license/.laslicinfo"
+            fi
+            if [ -s "$_NS_ROOT/nsconfig/license/las_cert.pem" ] && _have openssl; then
+                local lce_end
+                lce_end=$(openssl x509 -in "$_NS_ROOT/nsconfig/license/las_cert.pem" -noout -enddate 2>/dev/null | cut -d= -f2)
+                if ! openssl x509 -in "$_NS_ROOT/nsconfig/license/las_cert.pem" -noout -checkend 0 >/dev/null 2>&1; then
+                    echo -e "\e[31m -> [CRITICAL]: nsconfig/license/las_cert.pem is EXPIRED ($lce_end)!\e[0m"
+                    SC_CRIT+=("LAS client cert (las_cert.pem) is EXPIRED ($lce_end)")
+                elif ! openssl x509 -in "$_NS_ROOT/nsconfig/license/las_cert.pem" -noout -checkend 2592000 >/dev/null 2>&1; then
+                    echo -e "\e[33m -> [WARNING]: nsconfig/license/las_cert.pem expires within 30 days ($lce_end).\e[0m"
+                    SC_WARN+=("LAS client cert (las_cert.pem) expires within 30 days ($lce_end)")
+                fi
             fi
             if [ -n "$TELEM_STATS" ]; then
                 local LIC_DR
@@ -816,7 +922,16 @@ nstriage() {
             EXP_OUT=$(nscerts -e 2>/dev/null | grep -E "\[EXPIRED\]|\[Chain\]|\[Bound To\]")
             if [ -n "$EXP_OUT" ]; then
                 echo "$EXP_OUT"
-                SC_CRIT+=("Expired SSL certificate(s) detected (run 'nscerts -e')")
+                local exp_bound_cnt exp_unused_cnt
+                exp_bound_cnt=$(echo "$EXP_OUT" | grep -cE "\[Bound To\]:[[:space:]]*(vserver|service|serviceGroup)" 2>/dev/null || echo 0)
+                exp_unused_cnt=$(echo "$EXP_OUT" | grep -c "Unused (not bound in ns.conf)" 2>/dev/null || echo 0)
+                if [ "${exp_bound_cnt:-0}" -gt 0 ]; then
+                    SC_CRIT+=("Bound expired SSL certificate(s) affecting live vServer/Service (run 'nscerts -e')")
+                elif [ "${exp_unused_cnt:-0}" -gt 0 ]; then
+                    SC_WARN+=("Unused expired SSL certificate(s) present (not bound in ns.conf -- run 'nscerts -e')")
+                else
+                    SC_CRIT+=("Expired SSL certificate(s) detected (run 'nscerts -e')")
+                fi
             else
                 echo " -> Expired Certs: None found."
             fi
@@ -835,15 +950,22 @@ nstriage() {
                         if (tok != "") { n++; out[n]=tok }
                         return n
                     }
-                    /^add (lb|cs|vpn) vserver / && $0 !~ /-state DISABLED/ {
+                    /^add (lb|cs|vpn) vserver / {
                         gsub(/\r/, ""); nt = parse_tokens($0, t)
-                        if (nt >= 5 && (t[5]=="SSL" || t[5]=="SSL_BRIDGE" || t[5]=="DTLS" || t[2]=="vpn")) vs[t[4]]=1
+                        if (nt >= 5 && (t[5]=="SSL" || t[5]=="SSL_BRIDGE" || t[5]=="DTLS" || t[2]=="vpn")) {
+                            vs[t[4]]=1
+                            if ($0 ~ /-state[ \t]+DISABLED/) dis[t[4]]=1
+                        }
+                    }
+                    /^disable (lb|cs|vpn) vserver / {
+                        gsub(/\r/, ""); nt = parse_tokens($0, t)
+                        if (nt >= 4) dis[t[4]]=1
                     }
                     /^bind ssl vserver / && $0 ~ /-certkeyName / {
                         gsub(/\r/, ""); nt = parse_tokens($0, t)
                         if (nt >= 4) has_cert[t[4]]=1
                     }
-                    END { for (v in vs) if (!(v in has_cert)) print "      - " v }
+                    END { for (v in vs) if (!(v in dis) && !(v in has_cert)) print "      - " v }
                 ' "$_NS_CONF" 2>/dev/null | sort)
                 if [ -n "$UNBOUND_SSL" ]; then
                     echo -e "\e[31m -> [CRITICAL]: Active SSL/VPN vServer(s) with NO certificate bound:\e[0m"
@@ -918,7 +1040,7 @@ nstriage() {
 
             local MON_FAIL=""
             if [ ${#LOG_NOT[@]} -gt 0 ]; then
-                MON_FAIL=$(LC_ALL=C zgrep -HinE "EVENT DEVICE(UP|DOWN)|MON_PROBE" "${LOG_NOT[@]}" 2>/dev/null | LC_ALL=C grep -viE "ns_cleanup|telemetry_orchestrator" | LC_ALL=C sed 's|^/[^:]*/||' | tail -n 8)
+                MON_FAIL=$(LC_ALL=C zgrep -HinE "EVENT DEVICE(UP|DOWN)|MON_PROBE|MONITOR_FAILURE|EVENT.*(UP|DOWN)" "${LOG_NOT[@]}" 2>/dev/null | LC_ALL=C grep -viE "ns_cleanup|telemetry_orchestrator" | LC_ALL=C sed 's|^/[^:]*/||' | tail -n 8)
             fi
             [ -n "$MON_FAIL" ] && echo -e "\e[33m[Monitor Flaps]:\e[0m\n$MON_FAIL" || echo " -> Monitors: No recent UP/DOWN flaps in notice.log*."
 
@@ -926,6 +1048,19 @@ nstriage() {
                 local SSL_FAIL
                 SSL_FAIL=$(echo "$TELEM_STATS" | grep -iE 'handshake_fail|cipher_mismatch|retransmit' | grep -v -w '0' | head -n 8)
                 [ -n "$SSL_FAIL" ] && echo -e "\e[33m[SSL Telemetry Drops]:\e[0m\n$SSL_FAIL"
+            fi
+
+            # Static config red flags (classic policies, SNI-no-fallback, USIP-no-PBR, SAML)
+            if type nsaudit >/dev/null 2>&1; then
+                local na_sc
+                na_sc=$(_NS_REC_ACTIVE=1 _NS_SPIN_LOCK=1 nsaudit --scorecard 2>/dev/null | grep -v "Active SSL/VPN vServer(s) missing certificate" | grep -v "legacy .lic file")
+                if [ -n "$na_sc" ]; then
+                    while IFS='|' read -r nsev nmsg; do
+                        [ -z "$nmsg" ] && continue
+                        [ "$nsev" = "CRIT" ] && SC_CRIT+=("$nmsg")
+                        [ "$nsev" = "WARN" ] && SC_WARN+=("$nmsg")
+                    done <<< "$na_sc"
+                fi
             fi
 
         # ====================================================================
@@ -954,7 +1089,7 @@ nstriage() {
             # Database & Corruption (Console / SDX -- newest logs, exclude healthy table lines, downgrade postmaster.pid)
             if [ "$_NS_TYPE" = "ADM" ] || [ "$_NS_TYPE" = "SDX" ]; then
                 local db_files=() dbf
-                while IFS= read -r dbf; do [ -n "$dbf" ] && db_files+=("$dbf"); done < <(_ns_collect_logs "$logdir" 2 "DbCorruptionCheck.log" "postgresql-*.log*" "pgxl_node_client.py.log" "pg_ctl.log")
+                while IFS= read -r dbf; do [ -n "$dbf" ] && db_files+=("$dbf"); done < <(_ns_collect_logs "$logdir" 2 "DbCorruptionCheck.log" "postgresql-*.log*" "pgxl_node_client*.log*" "pg_ctl.log")
                 local db_err="" db_pid_note=""
                 if [ ${#db_files[@]} -gt 0 ]; then
                     db_pid_note=$(LC_ALL=C zgrep -HinE "postmaster\.pid" "${db_files[@]}" 2>/dev/null | LC_ALL=C sed 's|^/[^:]*/||' | tail -n 4)
@@ -993,7 +1128,7 @@ nstriage() {
 
             # Inventory / Service / LAS / CVE (newest logs, exclude [Debug] & healthy JSON, anchor 401/403)
             local mps_files=() mpf
-            while IFS= read -r mpf; do [ -n "$mpf" ] && mps_files+=("$mpf"); done < <(_ns_collect_logs "$logdir" 2 "mps_inventory.log" "mps_service.log" "mps_event.log" "cc_on_prem_las.log" "cve_version_check.log")
+            while IFS= read -r mpf; do [ -n "$mpf" ] && mps_files+=("$mpf"); done < <(_ns_collect_logs "$logdir" 2 "mps_inventory.log" "mps_service.log" "mps_event.log" "cc_on_prem_las.log" "cve_version_check.log*")
             while IFS= read -r mpf; do [ -n "$mpf" ] && mps_files+=("$mpf"); done < <(_ns_collect_logs "$sroot/var/log" 2 "ProdlicSDK*.log*")
             local mps_err=""
             if [ ${#mps_files[@]} -gt 0 ]; then
@@ -1041,9 +1176,12 @@ nstriage() {
                     printf '%b\n' "$xh_bad" | head -n 8 | sed 's/^/  /'
                     SC_CRIT+=("SDX xen_health_*.csv degraded/failed alerts (run 'mpshealth')")
                 fi
-                if [ -s "$sroot/var/mps/system_health/ipmi_sensor_list.txt" ]; then
+                local sdx_ipmi_f=""
+                [ -s "$sroot/var/mps/system_health/ipmi_sensor_list.txt" ] && sdx_ipmi_f="$sroot/var/mps/system_health/ipmi_sensor_list.txt"
+                [ -z "$sdx_ipmi_f" ] && [ -n "$_NS_DOM0_ROOT" ] && [ -s "$_NS_DOM0_ROOT/ipmitool-sensor-list.txt" ] && sdx_ipmi_f="$_NS_DOM0_ROOT/ipmitool-sensor-list.txt"
+                if [ -n "$sdx_ipmi_f" ]; then
                     local sdx_ipmi
-                    sdx_ipmi=$(grep -iE '\|[[:space:]]*(cr|nc|nr)[[:space:]]*\||fault|fail|critical|non-recoverable|degraded' "$sroot/var/mps/system_health/ipmi_sensor_list.txt" 2>/dev/null | head -n 6)
+                    sdx_ipmi=$(grep -iE '\|[[:space:]]*(cr|nc|nr|lcr|ucr|lnr|unr|critical|non-recoverable|degraded|fault|failed)[[:space:]]*(\||$)' "$sdx_ipmi_f" 2>/dev/null | head -n 6)
                     if [ -n "$sdx_ipmi" ]; then
                         echo -e "\e[31m[SDX IPMI Sensor Alerts]:\e[0m"
                         echo "$sdx_ipmi" | sed 's/^/  /'
@@ -1061,14 +1199,28 @@ nstriage() {
                 fi
                 if [ -n "$_NS_DOM0_ROOT" ] && [ -s "$_NS_DOM0_ROOT/df-alT.out" ]; then
                     local d0_full
-                    d0_full=$(grep -E "100%|9[0-9]%" "$_NS_DOM0_ROOT/df-alT.out" 2>/dev/null | grep -ivE 'tmpfs|devtmpfs|/dev')
+                    d0_full=$(awk '
+                        NR==1 { next }
+                        $2 ~ /^(tmpfs|devtmpfs|devpts|proc|sysfs)$/ { next }
+                        $NF == "/dev" || $NF == "/proc" || $NF == "/sys" { next }
+                        {
+                            for (i=1; i<=NF; i++) {
+                                if ($i ~ /^[0-9]+%$/) {
+                                    p = $i; gsub(/%/, "", p)
+                                    if ((p + 0) >= 90) { print $0; break }
+                                }
+                            }
+                        }
+                    ' "$_NS_DOM0_ROOT/df-alT.out" 2>/dev/null)
                     if [ -n "$d0_full" ]; then
-                        echo -e "\e[31m -> [CRITICAL]: Dom0 partition >90% full (df-alT.out):\e[0m"
+                        echo -e "\e[31m -> [CRITICAL]: Dom0 partition >=90% full (df-alT.out):\e[0m"
                         echo "$d0_full" | sed 's/^/      /'
-                        SC_CRIT+=("SDX Dom0 disk partition >90% full")
+                        SC_CRIT+=("SDX Dom0 disk partition >=90% full")
                     fi
                 fi
             fi
+        fi
+
         fi
 
         # --- EXECUTIVE SCORECARD ---
@@ -1112,6 +1264,7 @@ nstriage() {
         fi
     fi
 
+    trap - INT
     unset -f _step
     if [ "$SILENT_END" -eq 0 ]; then
         local elapsed=$((SECONDS - t_start))
@@ -1128,7 +1281,7 @@ _nsdeep_run_node() {
     local TIME_SLICE="$2"
     local t0=$SECONDS
 
-    _ns_ctx 1 || return 1
+    if [ "$_NS_TYPE" = "NSCONF" ] && [ -f "$_NS_ROOT" ]; then _ns_populate_ctx_details; else _ns_ctx 1 || return 1; fi
     local OUTDIR
     OUTDIR=$(_ns_case_triage_dir --mkdir)
     local BTYPE="$_NS_TYPE"
@@ -1142,8 +1295,15 @@ _nsdeep_run_node() {
         max_rot=1; max_raw=20000; max_out=500
     fi
 
+    local is_static_only=0
     local total_steps=4
-    [ "$BTYPE" = "ADC" ] || [ "$BTYPE" = "BLX" ] && total_steps=5
+    if [ "$BTYPE" = "ADC" ] || [ "$BTYPE" = "BLX" ]; then
+        total_steps=5
+    elif [ "$BTYPE" = "BACKUP_FULL" ]; then
+        is_static_only=1; total_steps=3
+    elif [ "$BTYPE" = "BACKUP_BASIC" ] || [ "$BTYPE" = "NSCONF" ]; then
+        is_static_only=1; total_steps=2
+    fi
 
     echo -e "\n\e[1;36m================================================================================\e[0m"
     echo -e "\e[1m  NSDEEP DOSSIER [$mode_lbl] -> $BNAME [$BTYPE]\e[0m"
@@ -1159,26 +1319,34 @@ _nsdeep_run_node() {
     if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [1/%d] Generating 01_nstriage_report.txt (Phase 1 Scorecard)..." "$total_steps" >/dev/tty; } 2>/dev/null || true; fi
     printf " DONE (%ds)\n" "$((SECONDS - s1))"
 
-    # --- STEP 2: 02_show_triage.txt ---
-    local s2=$SECONDS
-    printf "  [2/%d] Generating 02_show_triage.txt ('show' %s)..." "$total_steps" "$mode_lbl"
-    if _have show; then
-        if [ "$QUICK_MODE" -eq 1 ]; then
-            nsshow -f --noprompt >/dev/null 2>&1
-        else
-            nsshow --noprompt >/dev/null 2>&1
-        fi
-        printf " DONE (%ds)\n" "$((SECONDS - s2))"
+    # --- STEP 2: 02_show_triage.txt (Skipped cleanly for Backups & standalone ns.conf) ---
+    local step_inv=3 step_log=4 step_diff=5
+    if [ "$is_static_only" -eq 1 ]; then
+        step_inv=2; step_diff=3
     else
-        {
-            echo "PHASE 2 SHOW TRIAGE SKIPPED: 'show' utility not installed on this host."
-        } > "$OUTDIR/${_NS_FILE_PREFIX}_02_show_triage.txt"
-        printf " SKIPPED (no 'show' binary)\n"
+        local s2=$SECONDS
+        printf "  [2/%d] Generating 02_show_triage.txt ('show' %s)..." "$total_steps" "$mode_lbl"
+        if _have show; then
+            _ns_spin_start "[2/$total_steps] Running 'show' suite ($BTYPE | $mode_lbl)"
+            if [ "$QUICK_MODE" -eq 1 ]; then
+                _NS_SHOW_QUIET=1 nsshow -f --noprompt >/dev/null 2>&1
+            else
+                _NS_SHOW_QUIET=1 nsshow --noprompt >/dev/null 2>&1
+            fi
+            _ns_spin_stop
+            if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [2/%d] Generating 02_show_triage.txt ('show' %s)..." "$total_steps" "$mode_lbl" >/dev/tty; } 2>/dev/null || true; fi
+            printf " DONE (%ds)\n" "$((SECONDS - s2))"
+        else
+            {
+                echo "PHASE 2 SHOW TRIAGE SKIPPED: 'show' utility not installed on this host."
+            } > "$OUTDIR/${_NS_FILE_PREFIX}_02_show_triage.txt"
+            printf " SKIPPED (no 'show' binary)\n"
+        fi
     fi
 
     # --- STEP 3: 03_system_inventory.txt (with exact line-numbered TOC) ---
     local s3=$SECONDS
-    printf "  [3/%d] Generating 03_system_inventory.txt (TOC + Overview Suite)..." "$total_steps"
+    printf "  [%d/%d] Generating 03_system_inventory.txt (TOC + Overview Suite)..." "$step_inv" "$total_steps"
     local inv_meta inv_body inv_toc
     inv_meta=$(mktemp "/tmp/ns_inv_m.XXXXXX")
     inv_body=$(mktemp "/tmp/ns_inv_b.XXXXXX")
@@ -1211,8 +1379,28 @@ _nsdeep_run_node() {
         _ns_spin_stop
     }
 
-    if [ "$BTYPE" = "ADC" ] || [ "$BTYPE" = "BLX" ]; then
+    if [ "$BTYPE" = "BACKUP_FULL" ]; then
+        inv_total=8
+        _inv_add "SYSTEM & BACKUP DASHBOARD (sysinfo)" sysinfo
+        _inv_add "STATIC CONFIG & BACKUP AUDIT (nsaudit)" nsaudit
+        _inv_add "TOPOLOGY & IPs (nsips)" nsips
+        _inv_add "VIRTUAL SERVERS, SERVICES & GROUPS (nslist)" nslist
+        _inv_add "OFFLINE SSL CERTIFICATE AUDIT (nscerts)" nscerts
+        _inv_add "SSL CHAINS & BINDINGS (nscerts -b)" nscerts -b
+        _inv_add "LICENSE & LAS JSON AUDIT (nslic)" nslic
+        _inv_add "CONFIG SECURITY, THEMES & PERSISTENCE (nssec)" nssec
+    elif [ "$BTYPE" = "BACKUP_BASIC" ] || [ "$BTYPE" = "NSCONF" ]; then
+        inv_total=6
+        _inv_add "SYSTEM & CONFIG DASHBOARD (sysinfo)" sysinfo
+        _inv_add "STATIC CONFIG & UPGRADE AUDIT (nsaudit)" nsaudit
+        _inv_add "TOPOLOGY & IPs (nsips)" nsips
+        _inv_add "VIRTUAL SERVERS, SERVICES & GROUPS (nslist)" nslist
+        _inv_add "SSL CHAINS & BINDINGS (nscerts -b)" nscerts -b
+        _inv_add "CONFIG SECURITY & PERSISTENCE (nssec)" nssec
+    elif [ "$BTYPE" = "ADC" ] || [ "$BTYPE" = "BLX" ]; then
+        inv_total=15
         _inv_add "SYSTEM DASHBOARD (sysinfo)" sysinfo
+        _inv_add "STATIC CONFIG & UPGRADE AUDIT (nsaudit)" nsaudit
         _inv_add "TOPOLOGY & IPs (nsips)" nsips
         _inv_add "VIRTUAL SERVERS, SERVICES & GROUPS (nslist)" nslist
         _inv_add "SSL CERTIFICATES STATUS (nscerts)" nscerts
@@ -1225,8 +1413,8 @@ _nsdeep_run_node() {
         _inv_add "CORE / CRASH DUMPS & UNO (nscrashes)" nscrashes
         _inv_add "REBOOTS & PANICS (nsboot)" nsboot
         _inv_add "OFFLINE NEWNSLOG EVENTS (nsoffline)" nsoffline
-        if [ -r "$_NS_ROOT/var/log/callhome.log" ] || [ -r "$_NS_ROOT/nsconfig/.callhome.conf" ]; then
-            _inv_add "CALLHOME / TELEMETRY (mpstelem)" mpstelem
+        if [ -r "$_NS_ROOT/var/log/callhome.log" ] || [ -r "$_NS_ROOT/nsconfig/.callhome.conf" ] || _ns_has_glob "$_NS_ROOT/var/log/mastools*.log*"; then
+            _inv_add "CALLHOME & BUILT-IN AGENT (mpstelem)" mpstelem
         fi
     else
         _inv_add "SYSTEM DASHBOARD (sysinfo)" sysinfo
@@ -1252,10 +1440,11 @@ _nsdeep_run_node() {
     _ns_write_with_toc "$OUTDIR/${_NS_FILE_PREFIX}_03_system_inventory.txt" "03 SYSTEM INVENTORY ($BNAME | $BTYPE)" "$inv_meta" "$inv_body" "$inv_toc"
     rm -f "$inv_meta" "$inv_body" "$inv_toc"
     _ns_spin_stop
-    if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [3/%d] Generating 03_system_inventory.txt (TOC + Overview Suite)..." "$total_steps" >/dev/tty; } 2>/dev/null || true; fi
+    if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [%d/%d] Generating 03_system_inventory.txt (TOC + Overview Suite)..." "$step_inv" "$total_steps" >/dev/tty; } 2>/dev/null || true; fi
     printf " DONE (%ds)\n" "$((SECONDS - s3))"
 
-    # --- STEP 4: 04_recent_logs.txt (TOC + Newest-First Smart-Dedup + optional -t slice) ---
+    # --- STEP 4: 04_recent_logs.txt (Skipped cleanly for Backups & standalone ns.conf) ---
+    if [ "$is_static_only" -eq 0 ]; then
     local s4=$SECONDS
     printf "  [4/%d] Generating 04_recent_logs.txt (Smart Dedup, max %d rot / %d raw)..." "$total_steps" "$max_rot" "$max_raw"
     local log_meta log_body log_toc
@@ -1331,7 +1520,7 @@ _nsdeep_run_node() {
         _log_dedup_section "APPFW & BOT BLOCKS (ns.log*)" "$vld" "APPFW_[A-Z_]+|BOT_[A-Z_]+" "" "ns.log"
         _log_dedup_section "AAA / SAML / LDAP / LOGIN / EPA (ns.log*)" "$vld" "LOGIN_FAILED|SAML|LDAP|EPA_FAIL|AAA" "CMD_EXECUTED" "ns.log"
         _log_dedup_section "SSLVPN / STA / ICA (ns.log* & nsvpn.log*)" "$vld" "sslvpn|STA ticket|ICA|VPN_|LOGIN_FAILED" "CMD_EXECUTED" "ns.log" "nsvpn.log"
-        _log_dedup_section "MONITOR & SERVICE FLAPS (notice.log*)" "$vld" "EVENT DEVICE(UP|DOWN)|MON_PROBE" "ns_cleanup|telemetry_orchestrator" "notice.log"
+        _log_dedup_section "MONITOR & SERVICE FLAPS (notice.log*)" "$vld" "EVENT DEVICE(UP|DOWN)|MON_PROBE|MONITOR_FAILURE|EVENT.*(UP|DOWN)" "ns_cleanup|telemetry_orchestrator" "notice.log"
         _log_dedup_section "HTTP 5xx ERRORS (httperror*.log*)" "$vld" " 5[0-9]{2} " "" "httperror.log" "httperror-vpn.log"
         _log_dedup_section "NITRO API ERRORS (nitro.log*)" "$vld" '"severity":[[:space:]]*"ERROR"|"errorcode":|fail|error' 'Status "Success"|"errorcode":[[:space:]]*0' "nitro.log"
         _log_dedup_section "SYSTEM / KERNEL / HA / ARP (messages*)" "$vld" "panic|core dumped|exited on signal|Version Mismatch|PARTIAL_FAIL|failover|duplicate IP|moved from|grace period|license.*expired" "" "messages"
@@ -1344,13 +1533,13 @@ _nsdeep_run_node() {
             _log_dedup_section "AGENT SELF-HEALING, TIME-SYNC & REGISTRATION" "$mld" "ERROR|WARN|FAIL|CRITICAL|exception|Traceback|crash|restart|timeout|skew|drift" "${mps_noise}|\[INFO\]" "agent_self_healing.log" "register_agent_cloud.py.log" "agent_upgrade.log" "agent_diag*.log*" "agent_time_sync*.log*"
         fi
         _log_dedup_section "SDC ERRORS (var/sdc/log/sdc.log*)" "$sroot/var/sdc/log" "\[ERROR\]|\[CRITICAL\]|Exception|Traceback|fail" "$mps_noise" "sdc.log"
-        _log_dedup_section "TELEMETRY & FORWARDERS (nstelemetry.log*, tlmy_*)" "$mld" "ERROR|FATAL|Traceback|fail| (401|403|407|502|503) |proxy|ssl|tls|timeout" "$mps_noise" "nstelemetry.log" "tlmy_forwarder.py.log" "tlmy_insights_forwarder.py.log" "console_tlmy_download.py.log" "service_tlmy_diagnostics.py.log"
+        _log_dedup_section "TELEMETRY & FORWARDERS (nstelemetry.log*, tlmy_*)" "$mld" "ERROR|FATAL|Traceback|fail| (401|403|407|502|503) |proxy|ssl|tls|timeout" "$mps_noise" "nstelemetry.log" "tlmy_forwarder.py.log" "tlmy_insights_forwarder.py.log" "console_tlmy_download.py.log" "service_tlmy_diagnostics.py.log" "onprem_tlmy_diagnostics.py.log"
         _log_dedup_section "INVENTORY, SERVICE & EVENT ERRORS" "$mld" "\[Error\]|\[Fatal\]|ERROR|FATAL|Traceback| (401|403) |timeout|refused" "$mps_noise" "mps_inventory.log" "mps_service.log" "mps_event.log"
         _log_dedup_section "APPFLOW DECODER & ANALYTICS (mps_af*)" "$mld" "\[Error\]|\[Fatal\]|ERROR|FATAL|Exception|overflow|queue full|drop(ped|ping)?" "$mps_noise" "mps_afdecoder.log" "mps_afanalytics.log"
         _log_dedup_section "DATABASE / PGXL / POSTGRES ERRORS" "$mld" "FATAL|PANIC|ERROR|connection slots|corrupt|No space left|deadlock" "Table is healthy|Verifying table|\[Debug\]" "postgresql-*.log*" "pgxl_node_client*.log*" "pg_ctl.log" "DbCorruptionCheck.log"
-        _log_dedup_section "LICENSING / LAS / PRODLIC ERRORS" "$mld" "error|fail|grace|expired|denied|entitlement|timeout" "$mps_noise" "cc_on_prem_las.log" "cloud_connect_diagnostics*.log*" "mps_cloudconnect.log" "license*.log*"
+        _log_dedup_section "LICENSING / LAS / PRODLIC ERRORS" "$mld" "error|fail|grace|expired|denied|entitlement|timeout" "$mps_noise" "cc_on_prem_las.log" "*cloud_connect_diagnostics*.log*" "mps_cloudconnect.log" "license*.log*"
         _log_dedup_section "CVE & ADVISORIES (cve_*.log*)" "$mld" "CVE-|vulnerable|error|fail" "no upgrade required|\[Debug\]" "cve_version_check.log*" "cve_upgrade.log*"
-        _log_dedup_section "SYSTEM MESSAGES (var/log/messages* & ProdlicSDK)" "$vld" "error|fail|panic|core dumped|capacity|grace" "debugger_on_panic|panic_on_nmi|initmas:" "messages" "ProdlicSDK*.log*" "license.log"
+        _log_dedup_section "SYSTEM MESSAGES (var/log/messages*, lstream & ProdlicSDK)" "$vld" "error|fail|panic|core dumped|capacity|grace" "debugger_on_panic|panic_on_nmi|initmas:" "messages" "lstream.log*" "ProdlicSDK*.log*" "license.log"
     fi
 
     # Optional -t "<timestamp>" Cross-Log Incident Slice
@@ -1361,10 +1550,15 @@ _nsdeep_run_node() {
             echo "================================================================================"
             echo ">>> INCIDENT TIME SLICE (-t '$TIME_SLICE')"
             echo "================================================================================"
-            local slice_dirs=("$sroot/var/log")
-            [ -d "$sroot/var/mps/log" ] && slice_dirs+=("$sroot/var/mps/log")
-            [ -d "$sroot/var/sdc/log" ] && slice_dirs+=("$sroot/var/sdc/log")
-            find "${slice_dirs[@]}" -maxdepth 1 -type f \( -name "ns.log*" -o -name "messages*" -o -name "notice.log*" -o -name "httperror*.log*" -o -name "nitro.log*" -o -name "mps_cloudagent.log*" -o -name "mps_inventory.log*" -o -name "nstelemetry.log*" -o -name "sdc.log*" \) -exec zgrep -HinE -- "$TIME_SLICE" {} + 2>/dev/null | _ns_strip_ansi | head -n "$max_out"
+            local t_files=() tf
+            while IFS= read -r tf; do [ -n "$tf" ] && t_files+=("$tf"); done < <(_ns_collect_logs "$sroot/var/log" "$max_rot" "ns.log" "messages" "notice.log" "httperror.log" "httperror-vpn.log" "nitro.log")
+            [ -d "$sroot/var/mps/log" ] && while IFS= read -r tf; do [ -n "$tf" ] && t_files+=("$tf"); done < <(_ns_collect_logs "$sroot/var/mps/log" "$max_rot" "mps_cloudagent.log" "mps_inventory.log" "mps_service.log" "nstelemetry.log" "onprem_cloud_connect_diagnostics.log")
+            [ -d "$sroot/var/sdc/log" ] && while IFS= read -r tf; do [ -n "$tf" ] && t_files+=("$tf"); done < <(_ns_collect_logs "$sroot/var/sdc/log" "$max_rot" "sdc.log")
+            if [ ${#t_files[@]} -gt 0 ]; then
+                LC_ALL=C zgrep -HinE -- "$TIME_SLICE" "${t_files[@]}" 2>/dev/null | _ns_strip_ansi | LC_ALL=C sed 's|^/[^:]*/||' | LC_ALL=C cut -c1-450 | head -n "$max_out"
+            else
+                echo " -> No logs available to slice."
+            fi
             echo ""
         } >> "$log_body"
     fi
@@ -1374,14 +1568,18 @@ _nsdeep_run_node() {
     if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [4/%d] Generating 04_recent_logs.txt (Smart Dedup, max %d rot / %d raw)..." "$total_steps" "$max_rot" "$max_raw" >/dev/tty; } 2>/dev/null || true; fi
     printf " DONE (%ds)\n" "$((SECONDS - s4))"
 
-    # --- STEP 5: 05_config_diff.txt (ADC / BLX only -- full non-interactive diff) ---
-    if [ "$BTYPE" = "ADC" ] || [ "$BTYPE" = "BLX" ]; then
+    fi
+
+    # --- STEP 5: 05_config_diff.txt (ADC / BLX Saved-vs-Running + BACKUP_FULL save/upgrade history) ---
+    if [ "$BTYPE" = "ADC" ] || [ "$BTYPE" = "BLX" ] || [ "$BTYPE" = "BACKUP_FULL" ]; then
         local s5=$SECONDS
-        printf "  [5/%d] Generating 05_config_diff.txt (Full Saved vs Running Diff)..." "$total_steps"
-        _ns_spin_start "[5/$total_steps] Diffing saved ns.conf vs running config (nsdiff -f)"
+        local diff_lbl="Full Saved vs Running Diff"
+        [ "$BTYPE" = "BACKUP_FULL" ] && diff_lbl="Backup Config History Diff (ns.conf.0 & NS*)"
+        printf "  [%d/%d] Generating 05_config_diff.txt (%s)..." "$step_diff" "$total_steps" "$diff_lbl"
+        _ns_spin_start "[$step_diff/$total_steps] Running nsdiff -f ($diff_lbl)"
         _NS_REC_ACTIVE=1 _NS_SPIN_LOCK=1 nsdiff -f 2>&1 | _ns_strip_ansi > "$OUTDIR/${_NS_FILE_PREFIX}_05_config_diff.txt"
         _ns_spin_stop
-        if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [5/%d] Generating 05_config_diff.txt (Full Saved vs Running Diff)..." "$total_steps" >/dev/tty; } 2>/dev/null || true; fi
+        if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [%d/%d] Generating 05_config_diff.txt (%s)..." "$step_diff" "$total_steps" "$diff_lbl" >/dev/tty; } 2>/dev/null || true; fi
         printf " DONE (%ds)\n" "$((SECONDS - s5))"
     fi
 
@@ -1471,7 +1669,12 @@ nsdeep() {
         return $rc
     fi
 
-    # --- MODE 2: AT CASE ROOT (discover all bundles, warn archives, multi-select picker) ---
+    # --- MODE 2: AT CASE ROOT (discover all bundles/backups/ns.conf, warn archives & Old/, picker) ---
+    local old_dirs
+    old_dirs=$(find "$PWD" -maxdepth 1 -type d \( -name "Old" -o -name "old" -o -name "OLD" -o -name "archive" -o -name "Archive" -o -name "backup_old" \) -exec basename {} \; 2>/dev/null | tr '\n' ' ')
+    if [ -n "$old_dirs" ]; then
+        echo -e "\n\e[90m[NOTE] Skipped archived folder(s): ${old_dirs}(cd into them directly if you want to scan old bundles)\e[0m"
+    fi
     local archives
     archives=$(find "$PWD" -maxdepth 1 -type f \( -iname "*.tgz" -o -iname "*.tar.gz" -o -iname "*.tar.bz2" -o -iname "*.zip" -o -iname "*.tar" \) 2>/dev/null)
     if [ -n "$archives" ]; then
@@ -1531,24 +1734,39 @@ nsdeep() {
         fi
     fi
 
-    # Pin all node dossiers into the same case-root *_triage folder (even for non-numeric folder names)
+    # Resolve numeric case ancestor (so running inside wrapper like NetScalerConsole/ still reports exact <CASE>_triage/)
     local force_case_root="$PWD"
+    local cwalk="$PWD"
+    while [ -n "$cwalk" ] && [ "$cwalk" != "/" ]; do
+        local cseg="${cwalk##*/}"
+        if [[ "$cseg" =~ ^[0-9]{6,12}$ ]]; then
+            force_case_root="$cwalk"
+            break
+        fi
+        cwalk=$(dirname "$cwalk")
+    done
+
     local run_cnt=0 sidx
     for sidx in "${selected_idx[@]}"; do
         local target_p="${bpaths[$sidx]}"
-        # Isolated subshell per bundle so globals never bleed between nodes
-        ( export _NS_FORCE_CASE_DIR="$force_case_root"; cd "$target_p" && _nsdeep_run_node "$QUICK_MODE" "$TIME_SLICE" )
+        local target_t="${btypes[$sidx]}"
+        # Isolated subshell per target (handles both directory bundles and standalone NSCONF files)
+        if [ -f "$target_p" ] && [ "$target_t" = "NSCONF" ]; then
+            ( export _NS_FORCE_CASE_DIR="$force_case_root"; _NS_ROOT="$target_p"; _NS_TYPE="NSCONF"; _ns_populate_ctx_details; _nsdeep_run_node "$QUICK_MODE" "$TIME_SLICE" )
+        else
+            ( export _NS_FORCE_CASE_DIR="$force_case_root"; cd "$target_p" && _nsdeep_run_node "$QUICK_MODE" "$TIME_SLICE" )
+        fi
         run_cnt=$((run_cnt + 1))
     done
 
-    # Auto-run nsmatch -s when multiple bundles were processed
+    # Auto-run nsmatch -s when multiple targets were processed
     if [ "$run_cnt" -ge 2 ]; then
-        echo -e "\n\e[1;36m[*] Multiple bundles processed ($run_cnt) -- running cross-bundle 'nsmatch -s'...\e[0m"
+        echo -e "\n\e[1;36m[*] Multiple targets processed ($run_cnt) -- running cross-bundle 'nsmatch -s'...\e[0m"
         nsmatch -s
     fi
 
-    local cnum="${PWD##*/}"
-    local triage_out="$PWD/${cnum}_triage"
+    local cnum="${force_case_root##*/}"
+    local triage_out="$force_case_root/${cnum}_triage"
     local total_el=$((SECONDS - total_start))
     echo -e "\n\e[1;32m================================================================================\e[0m"
     printf '\a\033[1;32m[DONE]\033[0m nsdeep processed %d bundle(s) in %ss | WinSCP folder: %s\n' "$run_cnt" "$total_el" "$triage_out"
