@@ -81,7 +81,7 @@ sysinfo() {
     HOST_ID=""
     ADC_VER=""
 
-    if [ "$_NS_TYPE" = "ADC" ] || [ "$_NS_TYPE" = "BLX" ]; then
+    if [ "$_NS_TYPE" = "ADC" ] || [ "$_NS_TYPE" = "BLX" ] || [ "$_NS_TYPE" = "BACKUP_FULL" ] || [ "$_NS_TYPE" = "BACKUP_BASIC" ] || [ "$_NS_TYPE" = "NSCONF" ]; then
         local DMI
         DMI=$(find "$_NS_ROOT" -maxdepth 3 -name "dmidecode.out" 2>/dev/null | head -n 1)
 
@@ -273,6 +273,35 @@ sysinfo() {
             [ -n "$vf_sum" ] && echo "[SR-IOV VFs] : $vf_sum"
         fi
 
+    elif [ "$_NS_TYPE" = "BACKUP_FULL" ] || [ "$_NS_TYPE" = "BACKUP_BASIC" ] || [ "$_NS_TYPE" = "NSCONF" ]; then
+        local type_lbl="NetScaler Standalone ns.conf"
+        [ "$_NS_TYPE" = "BACKUP_FULL" ]  && type_lbl="NetScaler Full Backup (nsbackup)"
+        [ "$_NS_TYPE" = "BACKUP_BASIC" ] && type_lbl="NetScaler Basic Backup (nsbackup)"
+        echo "[Type]       : $type_lbl"
+        echo "[Version]    : ${ADC_VER:-Version not found in ns.conf}"
+        if [ -r "$_NS_ROOT/nsbackup.txt" ]; then
+            echo "[Backup Meta]: $(head -n 1 "$_NS_ROOT/nsbackup.txt" 2>/dev/null | tr -d '\r' | xargs)"
+        fi
+        if [ -r "$_NS_ROOT/nsconfig/license/.platformid" ]; then
+            echo "[Platform ID]: $(head -n 1 "$_NS_ROOT/nsconfig/license/.platformid" 2>/dev/null | tr -d '\r' | xargs)"
+        fi
+        if [ -n "$_NS_CONF" ] && [ -r "$_NS_CONF" ]; then
+            local nsip_cfg last_mod
+            nsip_cfg=$(awk '/^set ns config / { for(i=1;i<=NF;i++) if($i=="-IPAddress") { print $(i+1); exit } }' "$_NS_CONF" 2>/dev/null)
+            last_mod=$(head -n 5 "$_NS_CONF" 2>/dev/null | grep -i "Last modified" | head -n 1 | sed -E 's/^#[[:space:]]*Last modified[^,]*,[[:space:]]*//' | tr -d '\r' | xargs)
+            [ -n "$nsip_cfg" ] && echo "[NSIP]       : $nsip_cfg"
+            [ -n "$last_mod" ] && echo "[Last Saved] : $last_mod"
+        fi
+        if [ "$_NS_TYPE" = "BACKUP_FULL" ] && [ -d "$_NS_ROOT/nsconfig/ssl" ]; then
+            local ssl_cnt
+            ssl_cnt=$(find "$_NS_ROOT/nsconfig/ssl" -maxdepth 2 -type f \( -name "*.cert" -o -name "*.crt" -o -name "*.pem" \) 2>/dev/null | wc -l | tr -d ' ')
+            echo "[SSL Files]  : $ssl_cnt cert/PEM file(s) in nsconfig/ssl/ (offline openssl audit supported)"
+        fi
+        if [ -d "$_NS_ROOT/nsconfig/partitions" ]; then
+            local part_list
+            part_list=$(find "$_NS_ROOT/nsconfig/partitions" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sed 's|.*/||' | tr '\n' ',' | sed 's/,$//')
+            [ -n "$part_list" ] && echo "[Partitions] : ACTIVE ($part_list)"
+        fi
     else
         echo "[Type]       : NetScaler $HW_TYPE"
         echo "[Version]    : ${ADC_VER:-Version not found in ns.conf/showcmds}"
@@ -353,45 +382,46 @@ sysinfo() {
 # 2. TOPOLOGY, OBJECT INVENTORY & HA (nsips, nslist, nsha)
 # --------------------------------------------------------------------
 nsips() {
-    case "$1" in
-        -h|--help)
-            echo "Usage: nsips [options | <name_or_ip>]"
-            echo ""
-            echo "What it does:"
-            echo "  Maps the NetScaler traffic topology directly from nsconfig/ns.conf:"
-            echo "  NSIP/SNIPs, Virtual Servers (LB/CS/VPN/AAA), Backend Servers & Bound Ports."
-            echo "  When given a VIP name or IP, traces the full chain (CS -> LB/VPN -> Service/SG"
-            echo "  -> Backend Server IPs) and generates a ready-to-paste Wireshark display filter."
-            echo ""
-            echo "Options:"
-            echo "  (none)                 Full topology summary (NSIP/SNIPs, VIPs, Backend Servers)."
-            echo "  <name_or_ip>           Trace full CS/LB/Service/Backend flow + Wireshark filter."
-            echo "  -v, --vips [filter]    List only Virtual Servers (optional substring filter)."
-            echo "  -s, --snips            Show NSIP, SNIPs, VLAN bindings, NetProfiles & static routes."
-            echo "  -w, --wireshark <q>    Print ONLY the copy-paste Wireshark filter for <q>."
-            echo ""
-            echo "Examples:"
-            echo "  nsips                  -> Full topology dump"
-            echo "  nsips vs_app           -> Trace vs_app to backend servers + print Wireshark filter"
-            echo "  nsips -v 10.10.1       -> List VIPs matching subnet 10.10.1"
-            echo "  nsips -w 10.10.1.50    -> Copy-paste Wireshark filter for VIP 10.10.1.50"
-            return 0
-            ;;
-    esac
-
-    _ns_ctx || return 1
     local MODE="all"
     local FILTER=""
+    local PART=""
 
-    case "$1" in
-        -v|--vips)      MODE="vips";      FILTER="$2" ;;
-        -s|--snips)     MODE="snips";     FILTER="$2" ;;
-        -w|--wireshark) MODE="wireshark"; FILTER="$2" ;;
-        "") MODE="all" ;;
-        *)  MODE="trace"; FILTER="$1" ;;
-    esac
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help)
+                echo "Usage: nsips [-p <partition>] [options | <name_or_ip>]"
+                echo ""
+                echo "What it does:"
+                echo "  Maps NetScaler traffic topology directly from ns.conf (quote-aware for"
+                echo "  space-containing names, IPv4 & IPv6, plus GSLB vServers & sites):"
+                echo "  NSIP/SNIPs, Virtual Servers (LB/CS/VPN/AAA/GSLB), Backend Servers & Ports."
+                echo "  When given a VIP name or IP, traces CS -> LB/VPN -> Service/SG -> Backends"
+                echo "  and prints a copy-paste Wireshark filter (ip.addr / ipv6.addr)."
+                echo ""
+                echo "Options:"
+                echo "  -p <partition>         Inspect nsconfig/partitions/<partition>/ns.conf."
+                echo "  -v, --vips [filter]    List only Virtual Servers (optional substring filter)."
+                echo "  -s, --snips            Show NSIP, SNIPs, VLAN bindings, NetProfiles & routes."
+                echo "  -w, --wireshark <q>    Print ONLY the copy-paste Wireshark filter for <q>."
+                echo "  <name_or_ip>           Trace full CS/LB/Service/Backend flow + Wireshark filter."
+                return 0
+                ;;
+            -p|--partition) PART="$2"; shift 2 ;;
+            -v|--vips)      MODE="vips";      shift; [ $# -gt 0 ] && [[ "$1" != -* ]] && { FILTER="$1"; shift; } ;;
+            -s|--snips)     MODE="snips";     shift; [ $# -gt 0 ] && [[ "$1" != -* ]] && { FILTER="$1"; shift; } ;;
+            -w|--wireshark) MODE="wireshark"; shift; [ $# -gt 0 ] && { FILTER="$1"; shift; } ;;
+            *)              MODE="trace";     FILTER="$1"; shift ;;
+        esac
+    done
 
+    _ns_ctx || return 1
     local CONF="$_NS_CONF"
+    if [ -n "$PART" ]; then
+        local pconf="$_NS_ROOT/nsconfig/partitions/$PART/ns.conf"
+        [ -r "$pconf" ] || { echo "[ERROR] Partition ns.conf not found: $pconf"; return 1; }
+        CONF="$pconf"
+    fi
+
     if [ -z "$CONF" ]; then
         echo " -> ns.conf not found. Falling back to raw ifconfig..."
         local IF_OUT
@@ -401,7 +431,7 @@ nsips() {
     fi
 
     if [ "$MODE" = "snips" ]; then
-        echo -e "\n\e[1m=== [NSIP, SNIPs, VLANs, NETPROFILES & ROUTES] ===\e[0m"
+        echo -e "\n\e[1m=== [NSIP, SNIPs, VLANs, NETPROFILES & ROUTES${PART:+ (Partition: $PART)}] ===\e[0m"
         echo -e "\e[90m[NSIP & SNIPs]:\e[0m"
         awk '
             /^set ns config / {
@@ -409,11 +439,14 @@ nsips() {
                 for(i=1;i<=NF;i++) { if($i=="-IPAddress") ip=$(i+1); if($i=="-netmask") mask=$(i+1); }
                 if(ip!="") printf "  - %-16s (Mask: %-15s) [NSIP]\n", ip, mask;
             }
-            /^add ns ip / { printf "  - %-16s (Mask: %-15s) [SNIP/VIP]\n", $4, $5; }
+            /^add ns ip /  { printf "  - %-16s (Mask: %-15s) [SNIP/VIP]\n", $4, $5; }
+            /^add ns ip6 / { printf "  - %-38s [IPv6 SNIP/VIP]\n", $4; }
         ' "$CONF" | sort -u
 
         echo -e "\n\e[90m[VLAN Bindings]:\e[0m"
-        grep -iE "^bind vlan " "$CONF" | sed 's/^/  - /'
+        local vl_out
+        vl_out=$(grep -iE "^bind vlan " "$CONF" 2>/dev/null)
+        [ -n "$vl_out" ] && echo "$vl_out" | sed 's/^/  - /' || echo "  -> None configured."
 
         echo -e "\n\e[90m[NetProfiles (Custom Source IPs)]:\e[0m"
         local np_out
@@ -421,97 +454,153 @@ nsips() {
         [ -n "$np_out" ] && echo "$np_out" | sed 's/^/  - /' || echo "  -> None configured."
 
         echo -e "\n\e[90m[Static Routes]:\e[0m"
-        grep -iE "^add route " "$CONF" | awk '{printf "  - %-16s / %-15s -> GW: %s\n", $3, $4, $5}'
+        local rt_out
+        rt_out=$(grep -iE "^add route " "$CONF" 2>/dev/null | awk '{printf "  - %-16s / %-15s -> GW: %s\n", $3, $4, $5}')
+        [ -n "$rt_out" ] && echo "$rt_out" || echo "  -> None configured."
         return 0
     fi
 
     if [ "$MODE" = "vips" ]; then
-        echo -e "\n\e[1m=== [VIRTUAL SERVERS / VIPs] ===\e[0m"
-        grep -iE "^add (lb|cs|vpn|authentication) vserver " "$CONF" | awk '
-            {
-                type=$2; name=$4; proto=$5; ip=$6; port=$7;
-                state=($0 ~ /-state DISABLED/) ? " [DISABLED]" : "";
-                if (ip == "0.0.0.0") target = "0.0.0.0 (Non-Addressable)";
-                else if (port ~ /^[0-9]+$/) target = ip ":" port;
-                else target = ip;
-                printf "  - %-38s [%-4s / %-7s] -> %s%s\n", name, type, proto, target, state;
+        echo -e "\n\e[1m=== [VIRTUAL SERVERS / VIPs${PART:+ (Partition: $PART)}] ===\e[0m"
+        awk '
+            function parse_tokens(line, out,    n, len, i, ch, inq, tok) {
+                n=0; tok=""; inq=0; len=length(line)
+                for (i=1; i<=len; i++) {
+                    ch = substr(line, i, 1)
+                    if (ch == "\"") { inq = !inq; continue }
+                    if (!inq && (ch == " " || ch == "\t")) { if (tok != "") { n++; out[n]=tok; tok="" } }
+                    else { tok = tok ch }
+                }
+                if (tok != "") { n++; out[n]=tok }
+                return n
             }
-        ' | sort -u | grep -i -- "${FILTER:-.}" | _nspage
+            /^add (lb|cs|vpn|authentication|gslb) vserver / {
+                gsub(/\r/, "")
+                nt = parse_tokens($0, t)
+                type = t[2]; name = t[4]; proto = t[5]
+                ip = (nt >= 6 && t[6] !~ /^-/) ? t[6] : ""
+                port = (nt >= 7 && t[7] ~ /^[0-9]+$/) ? t[7] : ""
+                state = ($0 ~ /-state DISABLED/) ? " [DISABLED]" : ""
+                if (type == "gslb") target = "(GSLB DNS/Service)"
+                else if (ip == "0.0.0.0" || ip == "") target = "0.0.0.0 (Non-Addressable)"
+                else if (index(ip, ":") > 0 && port != "") target = "[" ip "]:" port
+                else if (port != "") target = ip ":" port
+                else target = ip
+                printf "  - %-38s [%-4s / %-7s] -> %s%s\n", name, type, proto, target, state
+            }
+        ' "$CONF" | sort -u | grep -i -- "${FILTER:-.}" | _nspage
         return 0
     fi
 
     if [ "$MODE" = "trace" ] || [ "$MODE" = "wireshark" ]; then
         if [ -z "$FILTER" ]; then echo "Usage: nsips -w <vip_name_or_ip>"; return 1; fi
         awk -v q="$FILTER" -v mode="$MODE" '
+        function parse_tokens(line, out,    n, len, i, ch, inq, tok) {
+            n=0; tok=""; inq=0; len=length(line)
+            for (i=1; i<=len; i++) {
+                ch = substr(line, i, 1)
+                if (ch == "\"") { inq = !inq; continue }
+                if (!inq && (ch == " " || ch == "\t")) { if (tok != "") { n++; out[n]=tok; tok="" } }
+                else { tok = tok ch }
+            }
+            if (tok != "") { n++; out[n]=tok }
+            return n
+        }
+        function is_ip(s) {
+            return (s ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || (index(s, ":") > 0 && s ~ /^[0-9a-fA-F:]+$/))
+        }
+        function fmt_ep(ip, pt) {
+            if (pt == "") return ip
+            if (index(ip, ":") > 0) return "[" ip "]:" pt
+            return ip ":" pt
+        }
         BEGIN { ql = tolower(q) }
-        /^add server / { srv_ip[$3] = $4 }
-        /^add service / { svc_srv[$3] = $4; svc_proto[$3] = $5; svc_port[$3] = $6 }
-        /^bind serviceGroup / && $4 !~ /^-/ && $5 ~ /^[0-9]+$/ {
-            sg_mem[$3] = sg_mem[$3] (sg_mem[$3] ? " " : "") $4 ":" $5
+        { gsub(/\r/, "") }
+        /^add server / {
+            nt = parse_tokens($0, t)
+            if (nt >= 4) srv_ip[t[3]] = t[4]
         }
-        /^add (lb|cs|vpn|authentication) vserver / {
-            v=$4; vs_type[v]=$2; vs_proto[v]=$5; vs_ip[v]=$6;
-            vs_port[v]=($7 ~ /^[0-9]+$/) ? $7 : "";
-            vs_state[v]=($0 ~ /-state DISABLED/) ? " [DISABLED]" : "";
-            all_vs[v]=1
+        /^add service / {
+            nt = parse_tokens($0, t)
+            if (nt >= 6) { svc_srv[t[3]] = t[4]; svc_proto[t[3]] = t[5]; svc_port[t[3]] = t[6] }
         }
-        /^bind lb vserver / && $5 !~ /^-/ && NF == 5 {
-            lb_bind[$4] = lb_bind[$4] (lb_bind[$4] ? " " : "") $5
+        /^bind serviceGroup / {
+            nt = parse_tokens($0, t)
+            if (nt >= 5 && t[4] !~ /^-/ && t[5] ~ /^[0-9]+$/) {
+                sg_mem[t[3]] = sg_mem[t[3]] (sg_mem[t[3]] ? SUBSEP : "") t[4] "|" t[5]
+            }
+        }
+        /^add (lb|cs|vpn|authentication|gslb) vserver / {
+            nt = parse_tokens($0, t)
+            v = t[4]; vs_type[v] = t[2]; vs_proto[v] = t[5]
+            vs_ip[v] = (nt >= 6 && t[6] !~ /^-/) ? t[6] : ""
+            vs_port[v] = (nt >= 7 && t[7] ~ /^[0-9]+$/) ? t[7] : ""
+            vs_state[v] = ($0 ~ /-state DISABLED/) ? " [DISABLED]" : ""
+            all_vs[v] = 1
+        }
+        /^bind lb vserver / {
+            nt = parse_tokens($0, t)
+            if (nt == 5 && t[5] !~ /^-/) {
+                lb_bind[t[4]] = lb_bind[t[4]] (lb_bind[t[4]] ? SUBSEP : "") t[5]
+            }
         }
         /^add cs action / {
-            for(i=1;i<=NF;i++) if($i=="-targetLBVserver" || $i=="-targetVserver") csa_tgt[$4]=$(i+1)
+            nt = parse_tokens($0, t)
+            for (i=1; i<nt; i++) if (t[i]=="-targetLBVserver" || t[i]=="-targetVserver") csa_tgt[t[4]] = t[i+1]
         }
         /^add cs policy / {
-            for(i=1;i<=NF;i++) if($i=="-action") csp_act[$4]=$(i+1)
+            nt = parse_tokens($0, t)
+            for (i=1; i<nt; i++) if (t[i]=="-action") csp_act[t[4]] = t[i+1]
         }
         /^bind cs vserver / && $0 ~ /-policyName / {
-            for(i=1;i<=NF;i++) if($i=="-policyName") pol=$(i+1);
-            if(pol in csp_act && csp_act[pol] in csa_tgt) {
-                tgt = csa_tgt[csp_act[pol]];
-                tgt_cs[tgt] = tgt_cs[tgt] (tgt_cs[tgt] ? "|" : "") $4 " (" pol ")"
+            nt = parse_tokens($0, t); pol = ""
+            for (i=1; i<nt; i++) if (t[i]=="-policyName") pol = t[i+1]
+            if (pol in csp_act && csp_act[pol] in csa_tgt) {
+                tgt = csa_tgt[csp_act[pol]]
+                tgt_cs[tgt] = tgt_cs[tgt] (tgt_cs[tgt] ? SUBSEP : "") t[4] "|" pol
             }
         }
         END {
-            found = 0;
+            found = 0
             for (v in all_vs) {
-                if (index(tolower(v), ql) || index(tolower(vs_ip[v]), ql)) {
-                    found = 1;
-                    vip_str = (vs_ip[v] == "0.0.0.0") ? "0.0.0.0 (Non-Addressable)" : (vs_port[v] ? vs_ip[v] ":" vs_port[v] : vs_ip[v]);
-                    if (vs_ip[v] != "0.0.0.0") ws_ips[vs_ip[v]] = 1;
+                if (index(tolower(v), ql) || (vs_ip[v] != "" && index(tolower(vs_ip[v]), ql))) {
+                    found = 1
+                    vip_str = (vs_type[v]=="gslb") ? "(GSLB)" : ((vs_ip[v]=="" || vs_ip[v]=="0.0.0.0") ? "0.0.0.0 (Non-Addressable)" : fmt_ep(vs_ip[v], vs_port[v]))
+                    if (is_ip(vs_ip[v]) && vs_ip[v] != "0.0.0.0") ws_ips[vs_ip[v]] = 1
 
                     if (mode == "trace") {
-                        printf "\n\033[1m[%s vServer]\033[0m %s (%s) -> %s%s\n", toupper(vs_type[v]), v, vs_proto[v], vip_str, vs_state[v];
+                        printf "\n\033[1m[%s vServer]\033[0m %s (%s) -> %s%s\n", toupper(vs_type[v]), v, vs_proto[v], vip_str, vs_state[v]
                     }
 
                     if (v in tgt_cs) {
-                        n = split(tgt_cs[v], cs_arr, "|");
+                        n = split(tgt_cs[v], cs_arr, SUBSEP)
                         for (i=1; i<=n; i++) {
-                            split(cs_arr[i], p, " ");
-                            csv = p[1];
-                            cs_ip = (csv in vs_ip) ? vs_ip[csv] ":" vs_port[csv] : "?";
-                            if (csv in vs_ip && vs_ip[csv] != "0.0.0.0") ws_ips[vs_ip[csv]] = 1;
-                            if (mode == "trace") printf "  \033[36m[Frontend CS]\033[0m %s (%s) via %s\n", csv, cs_ip, p[2];
+                            split(cs_arr[i], p, "|")
+                            csv = p[1]; cpol = p[2]
+                            cs_ip = (csv in vs_ip) ? fmt_ep(vs_ip[csv], vs_port[csv]) : "?"
+                            if (csv in vs_ip && is_ip(vs_ip[csv]) && vs_ip[csv] != "0.0.0.0") ws_ips[vs_ip[csv]] = 1
+                            if (mode == "trace") printf "  \033[36m[Frontend CS]\033[0m %s (%s) via %s\n", csv, cs_ip, cpol
                         }
                     }
 
                     if (v in lb_bind) {
-                        m = split(lb_bind[v], b_arr, " ");
+                        m = split(lb_bind[v], b_arr, SUBSEP)
                         for (i=1; i<=m; i++) {
-                            obj = b_arr[i];
+                            obj = b_arr[i]
                             if (obj in svc_srv) {
-                                s = svc_srv[obj];
-                                ip = (s in srv_ip) ? srv_ip[s] : s;
-                                if (ip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) ws_ips[ip] = 1;
-                                if (mode == "trace") printf "  \033[32m[Service]\033[0m     %s -> %s (%s:%s)\n", obj, s, ip, svc_port[obj];
+                                s = svc_srv[obj]
+                                ip = (s in srv_ip) ? srv_ip[s] : s
+                                if (is_ip(ip)) ws_ips[ip] = 1
+                                if (mode == "trace") printf "  \033[32m[Service]\033[0m     %s -> %s (%s)\n", obj, s, fmt_ep(ip, svc_port[obj])
                             } else if (obj in sg_mem) {
-                                if (mode == "trace") printf "  \033[32m[ServiceGrp]\033[0m  %s\n", obj;
-                                k = split(sg_mem[obj], m_arr, " ");
+                                if (mode == "trace") printf "  \033[32m[ServiceGrp]\033[0m  %s\n", obj
+                                k = split(sg_mem[obj], m_arr, SUBSEP)
                                 for (j=1; j<=k; j++) {
-                                    split(m_arr[j], sp, ":");
-                                    s = sp[1]; pt = sp[2];
-                                    ip = (s in srv_ip) ? srv_ip[s] : s;
-                                    if (ip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) ws_ips[ip] = 1;
-                                    if (mode == "trace") printf "    -> %s (%s:%s)\n", s, ip, pt;
+                                    split(m_arr[j], sp, "|")
+                                    s = sp[1]; pt = sp[2]
+                                    ip = (s in srv_ip) ? srv_ip[s] : s
+                                    if (is_ip(ip)) ws_ips[ip] = 1
+                                    if (mode == "trace") printf "    -> %s (%s)\n", s, fmt_ep(ip, pt)
                                 }
                             }
                         }
@@ -519,21 +608,24 @@ nsips() {
                 }
             }
             if (!found) {
-                printf " -> No vServer matching \"%s\" found in ns.conf.\n", q;
-                exit 0;
+                printf " -> No vServer matching \"%s\" found in ns.conf.\n", q
+                exit 0
             }
-            wf = "";
-            for (ip in ws_ips) wf = wf (wf ? " || " : "") "ip.addr == " ip;
+            wf = ""
+            for (ip in ws_ips) {
+                expr = (index(ip, ":") > 0) ? ("ipv6.addr == " ip) : ("ip.addr == " ip)
+                wf = wf (wf ? " || " : "") expr
+            }
             if (wf != "") {
-                if (mode == "wireshark") print wf;
-                else printf "\n\033[33m[Wireshark Filter]:\033[0m %s\n\n", wf;
+                if (mode == "wireshark") print wf
+                else printf "\n\033[33m[Wireshark Filter]:\033[0m %s\n\n", wf
             }
         }
         ' "$CONF"
         return 0
     fi
 
-    echo -e "\n\e[1m=== [NETSCALER TOPOLOGY & IPs] ===\e[0m"
+    echo -e "\n\e[1m=== [NETSCALER TOPOLOGY & IPs${PART:+ (Partition: $PART)}] ===\e[0m"
     echo -e "\e[90m[NSIP & SNIPs (Management & Backend Routing)]:\e[0m"
     awk '
         /^set ns config / {
@@ -541,77 +633,115 @@ nsips() {
             for(i=1;i<=NF;i++) { if($i=="-IPAddress") ip=$(i+1); if($i=="-netmask") mask=$(i+1); }
             if(ip!="") printf "  - %-16s (Mask: %-15s) [NSIP]\n", ip, mask;
         }
-        /^add ns ip / { printf "  - %-16s (Mask: %-15s) [SNIP/VIP]\n", $4, $5; }
+        /^add ns ip /  { printf "  - %-16s (Mask: %-15s) [SNIP/VIP]\n", $4, $5; }
+        /^add ns ip6 / { printf "  - %-38s [IPv6 SNIP/VIP]\n", $4; }
     ' "$CONF" | sort -u
 
     echo -e "\n\e[90m[Virtual Servers / VIPs (Frontend)]:\e[0m"
-    grep -iE "^add (lb|cs|vpn|authentication) vserver " "$CONF" | awk '
-        {
-            type=$2; name=$4; proto=$5; ip=$6; port=$7;
-            if (ip == "0.0.0.0") target = "0.0.0.0 (Non-Addressable)";
-            else if (port ~ /^[0-9]+$/) target = ip ":" port;
-            else target = ip;
-            printf "  - %-38s [%-4s / %-7s] -> %s\n", name, type, proto, target;
+    awk '
+        function parse_tokens(line, out,    n, len, i, ch, inq, tok) {
+            n=0; tok=""; inq=0; len=length(line)
+            for (i=1; i<=len; i++) {
+                ch = substr(line, i, 1)
+                if (ch == "\"") { inq = !inq; continue }
+                if (!inq && (ch == " " || ch == "\t")) { if (tok != "") { n++; out[n]=tok; tok="" } }
+                else { tok = tok ch }
+            }
+            if (tok != "") { n++; out[n]=tok }
+            return n
         }
-    ' | sort -u
+        /^add (lb|cs|vpn|authentication|gslb) vserver / {
+            gsub(/\r/, "")
+            nt = parse_tokens($0, t)
+            type = t[2]; name = t[4]; proto = t[5]
+            ip = (nt >= 6 && t[6] !~ /^-/) ? t[6] : ""
+            port = (nt >= 7 && t[7] ~ /^[0-9]+$/) ? t[7] : ""
+            if (type == "gslb") target = "(GSLB DNS/Service)"
+            else if (ip == "0.0.0.0" || ip == "") target = "0.0.0.0 (Non-Addressable)"
+            else if (index(ip, ":") > 0 && port != "") target = "[" ip "]:" port
+            else if (port != "") target = ip ":" port
+            else target = ip
+            printf "  - %-38s [%-4s / %-7s] -> %s\n", name, type, proto, target
+        }
+    ' "$CONF" | sort -u
+
+    if [ -s "$_NS_ROOT/shell/gslb_running_config.conf" ]; then
+        local gcnt
+        gcnt=$(grep -ciE '^add gslb (vserver|service|site) ' "$_NS_ROOT/shell/gslb_running_config.conf" 2>/dev/null | awk '{s+=$1} END {print s+0}')
+        [ "${gcnt:-0}" -gt 0 ] && echo -e "\n\e[90m[GSLB Note]:\e[0m shell/gslb_running_config.conf present ($gcnt GSLB vServer/service/site definitions)."
+    fi
 
     echo -e "\n\e[90m[Backend Servers & Bound Ports]:\e[0m"
     awk '
-        /^add server / { srv_ip[$3] = $4; all_srv[$3] = 1 }
-        /^add service / { s = $4; p = $6; if (p ~ /^[0-9]+$/) ports[s, p] = 1 }
-        /^bind serviceGroup / && $4 !~ /^-/ && $5 ~ /^[0-9]+$/ { s = $4; p = $5; ports[s, p] = 1 }
+        function parse_tokens(line, out,    n, len, i, ch, inq, tok) {
+            n=0; tok=""; inq=0; len=length(line)
+            for (i=1; i<=len; i++) {
+                ch = substr(line, i, 1)
+                if (ch == "\"") { inq = !inq; continue }
+                if (!inq && (ch == " " || ch == "\t")) { if (tok != "") { n++; out[n]=tok; tok="" } }
+                else { tok = tok ch }
+            }
+            if (tok != "") { n++; out[n]=tok }
+            return n
+        }
+        { gsub(/\r/, "") }
+        /^add server / { nt = parse_tokens($0, t); if (nt >= 4) { srv_ip[t[3]] = t[4]; all_srv[t[3]] = 1 } }
+        /^add service / { nt = parse_tokens($0, t); if (nt >= 6 && t[6] ~ /^[0-9]+$/) ports[t[4], t[6]] = 1 }
+        /^bind serviceGroup / { nt = parse_tokens($0, t); if (nt >= 5 && t[4] !~ /^-/ && t[5] ~ /^[0-9]+$/) ports[t[4], t[5]] = 1 }
         END {
             for (s in all_srv) {
-                plist = "";
+                plist = ""
                 for (key in ports) {
-                    split(key, k, SUBSEP);
-                    if (k[1] == s) plist = plist (plist ? ", " : "") k[2];
+                    split(key, k, SUBSEP)
+                    if (k[1] == s) plist = plist (plist ? ", " : "") k[2]
                 }
-                if (plist == "") plist = "unused";
-                printf "  - %-42s -> %-26s [Ports: %s]\n", s, srv_ip[s], plist;
+                if (plist == "") plist = "unused"
+                printf "  - %-42s -> %-26s [Ports: %s]\n", s, srv_ip[s], plist
             }
         }
     ' "$CONF" | sort -u | _nspage
 }
 
 nslist() {
-    case "$1" in
-        -h|--help)
-            echo "Usage: nslist [options | <object_name>]"
-            echo ""
-            echo "What it does:"
-            echo "  Lists Virtual Servers, Services, and ServiceGroups from ns.conf, or dumps"
-            echo "  the full definition, bindings, SSL config, and live showcmds status for one object."
-            echo ""
-            echo "Options:"
-            echo "  (none)                 Summary tables of all vServers, Services, and ServiceGroups."
-            echo "  -v, --vservers [q]     List only Virtual Servers (optional filter)."
-            echo "  -s, --services [q]     List only Services (optional filter)."
-            echo "  -g, --groups [q]       List only ServiceGroups with member counts (optional filter)."
-            echo "  -d, --detail <name>    Full config, bindings, SSL & live status for <name>."
-            echo "  <name>                 Shortcut for 'nslist -d <name>'."
-            echo ""
-            echo "Examples:"
-            echo "  nslist -v              -> List all vServers"
-            echo "  nslist vs_app          -> Show all config & bindings for vs_app"
-            return 0
-            ;;
-    esac
-
-    _ns_ctx || return 1
     local MODE="all"
     local FILTER=""
+    local PART=""
 
-    case "$1" in
-        -v|--vservers) MODE="vservers"; FILTER="$2" ;;
-        -s|--services) MODE="services"; FILTER="$2" ;;
-        -g|--groups)   MODE="groups";   FILTER="$2" ;;
-        -d|--detail)   MODE="detail";   FILTER="$2" ;;
-        "") MODE="all" ;;
-        *)  MODE="detail"; FILTER="$1" ;;
-    esac
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help)
+                echo "Usage: nslist [-p <partition>] [options | <object_name>]"
+                echo ""
+                echo "What it does:"
+                echo "  Lists Virtual Servers (LB/CS/VPN/AAA/GSLB), Services, and ServiceGroups"
+                echo "  from ns.conf (quote-aware for space-containing names), or dumps full"
+                echo "  definitions, bindings, SSL config, and live showcmds status for one object."
+                echo ""
+                echo "Options:"
+                echo "  -p <partition>         Inspect nsconfig/partitions/<partition>/ns.conf."
+                echo "  -v, --vservers [q]     List only Virtual Servers (optional filter)."
+                echo "  -s, --services [q]     List only Services (optional filter)."
+                echo "  -g, --groups [q]       List only ServiceGroups with member counts."
+                echo "  -d, --detail <name>    Full config, bindings, SSL & live status for <name>."
+                echo "  <name>                 Shortcut for 'nslist -d <name>'."
+                return 0
+                ;;
+            -p|--partition) PART="$2"; shift 2 ;;
+            -v|--vservers)  MODE="vservers"; shift; [ $# -gt 0 ] && [[ "$1" != -* ]] && { FILTER="$1"; shift; } ;;
+            -s|--services)  MODE="services"; shift; [ $# -gt 0 ] && [[ "$1" != -* ]] && { FILTER="$1"; shift; } ;;
+            -g|--groups)    MODE="groups";   shift; [ $# -gt 0 ] && [[ "$1" != -* ]] && { FILTER="$1"; shift; } ;;
+            -d|--detail)    MODE="detail";   shift; [ $# -gt 0 ] && { FILTER="$1"; shift; } ;;
+            *)              MODE="detail";   FILTER="$1"; shift ;;
+        esac
+    done
 
+    _ns_ctx || return 1
     local CONF="$_NS_CONF"
+    if [ -n "$PART" ]; then
+        local pconf="$_NS_ROOT/nsconfig/partitions/$PART/ns.conf"
+        [ -r "$pconf" ] || { echo "[ERROR] Partition ns.conf not found: $pconf"; return 1; }
+        CONF="$pconf"
+    fi
     local SHOWCMDS="$_NS_SHOWCMDS"
 
     if [ -z "$CONF" ]; then
@@ -626,15 +756,15 @@ nslist() {
 
         local d_def d_bnd d_ssl d_live
         echo -e "\n\e[1;36m[1. Definition (add / set)]:\e[0m"
-        d_def=$(grep -iE -- "^(add|set) (lb vserver|cs vserver|vpn vserver|authentication vserver|service|serviceGroup) [^ ]*${FILTER}" "$CONF" 2>/dev/null)
+        d_def=$(grep -iE -- "^(add|set) (lb vserver|cs vserver|vpn vserver|authentication vserver|gslb vserver|gslb service|service|serviceGroup) (\"[^\"]*${FILTER}[^\"]*\"|[^ ]*${FILTER})" "$CONF" 2>/dev/null)
         [ -n "$d_def" ] && echo "$d_def" | sed 's/^/  /' || echo "  -> No definition found."
 
         echo -e "\n\e[1;32m[2. Bindings (Members, Monitors, Policies)]:\e[0m"
-        d_bnd=$(grep -iE -- "^bind (lb vserver|cs vserver|vpn vserver|authentication vserver|service|serviceGroup) [^ ]*${FILTER}" "$CONF" 2>/dev/null | grep -v "analyticsProfile")
+        d_bnd=$(grep -iE -- "^bind (lb vserver|cs vserver|vpn vserver|authentication vserver|gslb vserver|gslb service|service|serviceGroup) (\"[^\"]*${FILTER}[^\"]*\"|[^ ]*${FILTER})" "$CONF" 2>/dev/null | grep -v "analyticsProfile")
         [ -n "$d_bnd" ] && echo "$d_bnd" | sed 's/^/  /' || echo "  -> No bindings found."
 
         echo -e "\n\e[1;33m[3. SSL Profile & Certificate Bindings]:\e[0m"
-        d_ssl=$(grep -iE -- "^(set|bind) ssl (vserver|service|serviceGroup) [^ ]*${FILTER}" "$CONF" 2>/dev/null)
+        d_ssl=$(grep -iE -- "^(set|bind) ssl (vserver|service|serviceGroup) (\"[^\"]*${FILTER}[^\"]*\"|[^ ]*${FILTER})" "$CONF" 2>/dev/null)
         [ -n "$d_ssl" ] && echo "$d_ssl" | sed 's/^/  /' || echo "  -> No SSL bindings found."
 
         if [ -n "$SHOWCMDS" ]; then
@@ -647,38 +777,85 @@ nslist() {
     fi
 
     if [ "$MODE" = "all" ] || [ "$MODE" = "vservers" ]; then
-        echo -e "\n\e[1m=== [VIRTUAL SERVERS (LB / CS / VPN / AAA)] ===\e[0m"
-        grep -iE "^add (lb|cs|vpn|authentication) vserver " "$CONF" | awk '
-            {
-                type=toupper($2); name=$4; proto=$5; ip=$6; port=$7;
-                state=($0 ~ /-state DISABLED/) ? " [DISABLED]" : "";
-                target=(ip=="0.0.0.0") ? "0.0.0.0 (CS Target)" : ((port ~ /^[0-9]+$/) ? ip ":" port : ip);
-                printf "  %-4s | %-38s | %-7s | %s%s\n", type, name, proto, target, state;
+        echo -e "\n\e[1m=== [VIRTUAL SERVERS (LB / CS / VPN / AAA / GSLB)${PART:+ | Partition: $PART}] ===\e[0m"
+        awk '
+            function parse_tokens(line, out,    n, len, i, ch, inq, tok) {
+                n=0; tok=""; inq=0; len=length(line)
+                for (i=1; i<=len; i++) {
+                    ch = substr(line, i, 1)
+                    if (ch == "\"") { inq = !inq; continue }
+                    if (!inq && (ch == " " || ch == "\t")) { if (tok != "") { n++; out[n]=tok; tok="" } }
+                    else { tok = tok ch }
+                }
+                if (tok != "") { n++; out[n]=tok }
+                return n
             }
-        ' | sort -u | grep -i -- "${FILTER:-.}" | _nspage
+            /^add (lb|cs|vpn|authentication|gslb) vserver / {
+                gsub(/\r/, "")
+                nt = parse_tokens($0, t)
+                type = toupper(t[2]); name = t[4]; proto = t[5]
+                ip = (nt >= 6 && t[6] !~ /^-/) ? t[6] : ""
+                port = (nt >= 7 && t[7] ~ /^[0-9]+$/) ? t[7] : ""
+                state = ($0 ~ /-state DISABLED/) ? " [DISABLED]" : ""
+                if (type == "GSLB") target = "(GSLB)"
+                else if (ip == "0.0.0.0" || ip == "") target = "0.0.0.0 (CS Target)"
+                else if (index(ip, ":") > 0 && port != "") target = "[" ip "]:" port
+                else if (port != "") target = ip ":" port
+                else target = ip
+                printf "  %-4s | %-38s | %-7s | %s%s\n", type, name, proto, target, state
+            }
+        ' "$CONF" | sort -u | grep -i -- "${FILTER:-.}" | _nspage
     fi
 
     if [ "$MODE" = "all" ] || [ "$MODE" = "services" ]; then
-        echo -e "\n\e[1m=== [SERVICES] ===\e[0m"
-        grep -iE "^add service " "$CONF" | awk '
-            {
-                name=$3; srv=$4; proto=$5; port=$6;
-                state=($0 ~ /-state DISABLED/) ? " [DISABLED]" : "";
-                printf "  %-38s | %-7s | %s:%s%s\n", name, proto, srv, port, state;
+        echo -e "\n\e[1m=== [SERVICES & GSLB SERVICES${PART:+ | Partition: $PART}] ===\e[0m"
+        awk '
+            function parse_tokens(line, out,    n, len, i, ch, inq, tok) {
+                n=0; tok=""; inq=0; len=length(line)
+                for (i=1; i<=len; i++) {
+                    ch = substr(line, i, 1)
+                    if (ch == "\"") { inq = !inq; continue }
+                    if (!inq && (ch == " " || ch == "\t")) { if (tok != "") { n++; out[n]=tok; tok="" } }
+                    else { tok = tok ch }
+                }
+                if (tok != "") { n++; out[n]=tok }
+                return n
             }
-        ' | sort -u | grep -i -- "${FILTER:-.}" | _nspage
+            /^add service / {
+                gsub(/\r/, ""); nt = parse_tokens($0, t)
+                state = ($0 ~ /-state DISABLED/) ? " [DISABLED]" : ""
+                printf "  %-38s | %-7s | %s:%s%s\n", t[3], t[5], t[4], t[6], state
+            }
+            /^add gslb service / {
+                gsub(/\r/, ""); nt = parse_tokens($0, t)
+                state = ($0 ~ /-state DISABLED/) ? " [DISABLED]" : ""
+                printf "  %-38s | GSLB/%-4s | %s:%s%s\n", t[4], t[6], t[5], t[7], state
+            }
+        ' "$CONF" | sort -u | grep -i -- "${FILTER:-.}" | _nspage
     fi
 
     if [ "$MODE" = "all" ] || [ "$MODE" = "groups" ]; then
-        echo -e "\n\e[1m=== [SERVICE GROUPS] ===\e[0m"
+        echo -e "\n\e[1m=== [SERVICE GROUPS${PART:+ | Partition: $PART}] ===\e[0m"
         awk '
-            /^add serviceGroup / { sg[$3] = $4; sg_state[$3] = ($0 ~ /-state DISABLED/) ? " [DISABLED]" : ""; all_sg[$3] = 1 }
-            /^bind serviceGroup / && $4 !~ /^-/ && $5 ~ /^[0-9]+$/ { sg_cnt[$3]++; sg_ports[$3] = $5 }
+            function parse_tokens(line, out,    n, len, i, ch, inq, tok) {
+                n=0; tok=""; inq=0; len=length(line)
+                for (i=1; i<=len; i++) {
+                    ch = substr(line, i, 1)
+                    if (ch == "\"") { inq = !inq; continue }
+                    if (!inq && (ch == " " || ch == "\t")) { if (tok != "") { n++; out[n]=tok; tok="" } }
+                    else { tok = tok ch }
+                }
+                if (tok != "") { n++; out[n]=tok }
+                return n
+            }
+            { gsub(/\r/, "") }
+            /^add serviceGroup / { nt = parse_tokens($0, t); sg[t[3]] = t[4]; sg_state[t[3]] = ($0 ~ /-state DISABLED/) ? " [DISABLED]" : ""; all_sg[t[3]] = 1 }
+            /^bind serviceGroup / { nt = parse_tokens($0, t); if (nt >= 5 && t[4] !~ /^-/ && t[5] ~ /^[0-9]+$/) { sg_cnt[t[3]]++; sg_ports[t[3]] = t[5] } }
             END {
                 for (g in all_sg) {
-                    cnt = (g in sg_cnt) ? sg_cnt[g] : 0;
-                    pt  = (g in sg_ports) ? ":" sg_ports[g] : "";
-                    printf "  %-38s | %-7s | Members: %-2d (Port%s)%s\n", g, sg[g], cnt, pt, sg_state[g];
+                    cnt = (g in sg_cnt) ? sg_cnt[g] : 0
+                    pt  = (g in sg_ports) ? ":" sg_ports[g] : ""
+                    printf "  %-38s | %-7s | Members: %-2d (Port%s)%s\n", g, sg[g], cnt, pt, sg_state[g]
                 }
             }
         ' "$CONF" | sort -u | grep -i -- "${FILTER:-.}" | _nspage
@@ -865,10 +1042,17 @@ nslic() {
 
         if [ -s "$lic_dir/las_cert.pem" ]; then
             if _have openssl; then
-                local cert_dates
+                local cert_dates las_exp_tag=""
                 cert_dates=$(openssl x509 -in "$lic_dir/las_cert.pem" -noout -dates -subject 2>/dev/null | tr '\n' ' ' | tr -s '[:space:]' ' ')
                 if [ -n "$cert_dates" ]; then
-                    echo "  las_cert.pem  : $cert_dates"
+                    if ! openssl x509 -in "$lic_dir/las_cert.pem" -noout -checkend 0 >/dev/null 2>&1; then
+                        las_exp_tag=" [EXPIRED!]"
+                    elif ! openssl x509 -in "$lic_dir/las_cert.pem" -noout -checkend 2592000 >/dev/null 2>&1; then
+                        las_exp_tag=" [EXPIRING <30 DAYS]"
+                    else
+                        las_exp_tag=" [VALID]"
+                    fi
+                    echo "  las_cert.pem  :${las_exp_tag} $cert_dates"
                 else
                     echo "  las_cert.pem  : Present (could not decode PEM with openssl)."
                 fi
@@ -933,8 +1117,13 @@ nsdiff() {
             ;;
     esac
 
-    _ns_ctx || return 1
-    local root="${_NS_ROOT:-.}"
+    local root="."
+    if [ -n "$1" ] && [ -n "$2" ] && [[ "$1" != -* ]] && [[ "$2" != -* ]]; then
+        root="$PWD"
+    else
+        _ns_ctx || return 1
+        root="${_NS_ROOT:-.}"
+    fi
 
     # Internal helper: classify Saved vs Running diff into Structural (+new/-removed commands) vs Param-only defaults
     _nsdiff_classify() {
@@ -1023,7 +1212,8 @@ nsdiff() {
                         if (n >= 4 && (tolower(a[1]) in mon)) {
                             m = mon[tolower(a[1])]
                             split(a[3], hms, ":")
-                            return sprintf("%04d%s%02d%02d%02d%02d", a[4]+0, m, a[2]+0, hms[1]+0, hms[2]+0, hms[3]+0)
+                            yr = (a[n] ~ /^[0-9][0-9][0-9][0-9]$/) ? a[n]+0 : a[4]+0
+                            return sprintf("%04d%s%02d%02d%02d%02d", yr, m, a[2]+0, hms[1]+0, hms[2]+0, hms[3]+0)
                         }
                         return ""
                     }
@@ -1067,20 +1257,45 @@ nsdiff() {
 
     local f1="" f2=""
     local non_interactive=0
+    local backup_hist_mode=0
 
-    # --- FULL NON-INTERACTIVE MODE (-f): Saved ns.conf vs Running config ---
+    # --- FULL NON-INTERACTIVE MODE (-f): Saved vs Running (or Backup ns.conf.0 -> ns.conf) ---
     if [ "$1" = "-f" ] || [ "$1" = "--full" ]; then
         non_interactive=1
         f1="${_NS_CONF:-}"
         [ -z "$f1" ] && f1=$(find "$root" -maxdepth 3 -type f -path "*/nsconfig/ns.conf" 2>/dev/null | head -n 1)
         f2=$(find "$root" -maxdepth 3 -type f \( -iname "*ns_running_config.conf*" -o -iname "*runningconfig*.txt" \) 2>/dev/null | head -n 1)
+        if [ -n "$f1" ] && [ -z "$f2" ]; then
+            # Full Backup or config-history mode: diff ns.conf.0 (or latest ns.conf.NS*) -> ns.conf
+            local cand_base=""
+            [ -r "$(dirname "$f1")/ns.conf.0" ] && cand_base="$(dirname "$f1")/ns.conf.0"
+            if [ -z "$cand_base" ]; then
+                cand_base=$(find "$(dirname "$f1")" -maxdepth 1 -type f -name "ns.conf.NS*" 2>/dev/null | _ns_sort_v | tail -n 1)
+            fi
+            if [ -n "$cand_base" ]; then
+                f2="$f1"
+                f1="$cand_base"
+                backup_hist_mode=1
+            fi
+        fi
         if [ -z "$f1" ] || [ -z "$f2" ]; then
-            echo " -> Skipped: Could not find both saved ns.conf and running config under $root."
+            echo " -> Skipped: Could not find two comparable configs (Saved + Running, or ns.conf.0 + ns.conf) under $root."
             return 1
         fi
     elif [ -n "$1" ] && [ -n "$2" ]; then
+        # Direct file-vs-file OR bundle-dir-vs-bundle-dir comparison (auto-resolves nsconfig/ns.conf)
         f1="$1"
         f2="$2"
+        if [ -d "$f1" ]; then
+            local r1
+            r1=$(find "$f1" -maxdepth 3 -type f -path "*/nsconfig/ns.conf" 2>/dev/null | head -n 1)
+            [ -n "$r1" ] && f1="$r1"
+        fi
+        if [ -d "$f2" ]; then
+            local r2
+            r2=$(find "$f2" -maxdepth 3 -type f -path "*/nsconfig/ns.conf" 2>/dev/null | head -n 1)
+            [ -n "$r2" ] && f2="$r2"
+        fi
         [ -r "$f1" ] || { echo "[ERROR] Cannot read: $f1"; return 1; }
         [ -r "$f2" ] || { echo "[ERROR] Cannot read: $f2"; return 1; }
     else
@@ -1109,7 +1324,7 @@ nsdiff() {
             if [ -n "$c_ts" ]; then
                 c_ts="$c_ts (saved)"
             else
-                c_ts=$(stat -f '%Sm' -t '%Y-%m-%d %H:%M' "$f" 2>/dev/null || stat -c '%y' "$f" 2>/dev/null | cut -c1-16)
+                c_ts=$(_ns_file_mtime "$f")
                 c_ts="${c_ts:-Unknown time} (mtime)"
             fi
             times+=("$c_ts")
@@ -1184,17 +1399,63 @@ nsdiff() {
     v2=$(head -n 5 "$f2" 2>/dev/null | grep -iE '^#.*(NS|BLX|NetScaler).*Build' | head -n 1 | tr -d '#\r' | xargs)
     t1=$(head -n 5 "$f1" 2>/dev/null | grep -i "Last modified" | head -n 1 | sed -E 's/^#[[:space:]]*Last modified[^,]*,[[:space:]]*//' | tr -d '\r' | xargs)
     t2=$(head -n 5 "$f2" 2>/dev/null | grep -i "Last modified" | head -n 1 | sed -E 's/^#[[:space:]]*Last modified[^,]*,[[:space:]]*//' | tr -d '\r' | xargs)
-    [ -z "$t1" ] && t1="$(stat -f '%Sm' -t '%Y-%m-%d %H:%M' "$f1" 2>/dev/null || stat -c '%y' "$f1" 2>/dev/null | cut -c1-16) (mtime)"
-    [ -z "$t2" ] && t2="$(stat -f '%Sm' -t '%Y-%m-%d %H:%M' "$f2" 2>/dev/null || stat -c '%y' "$f2" 2>/dev/null | cut -c1-16) (mtime)"
+    [ -z "$t1" ] && t1="$(_ns_file_mtime "$f1") (mtime)"
+    [ -z "$t2" ] && t2="$(_ns_file_mtime "$f2") (mtime)"
 
+    # Compute unified diff ONCE into a temp file (fast on 28MB+ MPX configs)
+    local diff_tmp
+    diff_tmp=$(mktemp "/tmp/ns_diff.XXXXXX")
+    diff -u -L "$f1" -L "$f2" <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f1") <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f2") > "$diff_tmp" 2>/dev/null
     local add_c rem_c
-    add_c=$(diff -u <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f1") <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f2") 2>/dev/null | grep -cE '^\+[^+]')
-    rem_c=$(diff -u <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f1") <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f2") 2>/dev/null | grep -cE '^-[^-]')
+    add_c=$(grep -cE '^\+[^+]' "$diff_tmp" 2>/dev/null || echo 0)
+    rem_c=$(grep -cE '^-[^-]' "$diff_tmp" 2>/dev/null || echo 0)
 
     local cls_out s_add s_rem p_mod
     cls_out=$(_nsdiff_classify "$f1" "$f2")
     IFS='|' read -r _ s_add s_rem p_mod <<< "$(echo "$cls_out" | grep "^STATS|" | head -n 1)"
     s_add=${s_add:-0}; s_rem=${s_rem:-0}; p_mod=${p_mod:-0}
+
+    # Check if Last Config Saved < Changed so -f reveals real unsaved parameter changes
+    local unsaved_ts=0
+    if [ "$non_interactive" -eq 1 ] && [ "$backup_hist_mode" -eq 0 ] && [ -n "$_NS_SHOWCMDS" ] && [ -r "$_NS_SHOWCMDS" ]; then
+        local tc ts
+        tc=$(grep -i "Last Config Changed Time" "$_NS_SHOWCMDS" 2>/dev/null | head -n 1 | cut -d ':' -f 2- | tr -d '\r' | xargs)
+        ts=$(grep -i "Last Config Saved Time" "$_NS_SHOWCMDS" 2>/dev/null | head -n 1 | cut -d ':' -f 2- | tr -d '\r' | xargs)
+        if [ -n "$tc" ] && [ -n "$ts" ] && [ "$tc" != "$ts" ]; then
+            local ts_chk
+            ts_chk=$(awk -v tc="$tc" -v ts="$ts" '
+                function to_ord(s,    m, mon, n, a, hms, yr) {
+                    mon["jan"]="01"; mon["feb"]="02"; mon["mar"]="03"; mon["apr"]="04"
+                    mon["may"]="05"; mon["jun"]="06"; mon["jul"]="07"; mon["aug"]="08"
+                    mon["sep"]="09"; mon["oct"]="10"; mon["nov"]="11"; mon["dec"]="12"
+                    sub(/^[A-Za-z]+[ ]+/, "", s)
+                    n = split(s, a, /[ ]+/)
+                    if (n >= 4 && (tolower(a[1]) in mon)) {
+                        m = mon[tolower(a[1])]
+                        split(a[3], hms, ":")
+                        yr = (a[n] ~ /^[0-9][0-9][0-9][0-9]$/) ? a[n]+0 : a[4]+0
+                        return sprintf("%04d%s%02d%02d%02d%02d", yr, m, a[2]+0, hms[1]+0, hms[2]+0, hms[3]+0)
+                    }
+                    return ""
+                }
+                BEGIN {
+                    oc = to_ord(tc); os = to_ord(ts)
+                    if (oc != "" && os != "" && os >= oc) print "saved"; else print "unsaved"
+                }
+            ')
+            [ "$ts_chk" = "unsaved" ] && unsaved_ts=1
+        fi
+    fi
+
+    _nsdiff_color_file() {
+        awk '
+            /^---/ || /^\+\+\+/ { printf "\033[1;36m%s\033[0m\n", $0; next }
+            /^@@/               { printf "\033[35m%s\033[0m\n", $0; next }
+            /^-/                { printf "\033[31m%s\033[0m\n", $0; next }
+            /^\+/               { printf "\033[32m%s\033[0m\n", $0; next }
+            { print }
+        ' "$1"
+    }
 
     _nsdiff_render() {
         echo -e "\n\e[1m=========================================================================================\e[0m"
@@ -1202,7 +1463,7 @@ nsdiff() {
         echo -e "               Version: ${v1:-N/A}  |  Time: $t1"
         echo -e "\e[32m  [+] TARGET :\e[0m $f2"
         echo -e "               Version: ${v2:-N/A}  |  Time: $t2"
-        echo -e "\e[33m  [RAW DIFF] :\e[0m +${add_c} / -${rem_c} lines (includes comments & ns_running_config explicit defaults)"
+        echo -e "\e[33m  [RAW DIFF] :\e[0m +${add_c} / -${rem_c} lines (includes comments & implicit defaults)"
         echo -e "\e[36m  [STRUCTURAL]:\e[0m +${s_add} new commands / -${s_rem} removed commands / ~${p_mod} parameter-only diffs"
         echo -e "\e[1m=========================================================================================\e[0m\n"
 
@@ -1210,48 +1471,79 @@ nsdiff() {
             echo -e "\e[1;36m--- [STRUCTURAL CHANGES ONLY (Real Added / Removed Commands)] ---\e[0m"
             echo "$cls_out" | awk -F'|' '$1=="ADD" { sub(/^ADD\|/, ""); printf "  + %s\n", $0 } $1=="REM" { sub(/^REM\|/, ""); printf "  - %s\n", $0 }'
             echo ""
-        elif [ "$p_mod" -gt 0 ]; then
+        elif [ "$p_mod" -gt 0 ] && [ "$unsaved_ts" -eq 0 ] && [ "$backup_hist_mode" -eq 0 ]; then
             echo " -> Note: Zero added/removed commands. All ${p_mod} differing lines are parameter-only diffs"
             echo "    (typically ns_running_config.conf printing explicit defaults that ns.conf omits)."
             echo ""
         fi
 
         if [ "$non_interactive" -eq 1 ]; then
-            local prev_saved="$(dirname "$f1")/ns.conf.0"
-            if [ -r "$prev_saved" ]; then
+            if [ "$backup_hist_mode" -eq 1 ] || [ "$unsaved_ts" -eq 1 ]; then
+                if [ "$unsaved_ts" -eq 1 ]; then
+                    echo -e "\e[1;33m--- [UNSAVED PARAMETER/CONFIG DIFF (Last Config Saved < Changed)] ---\e[0m"
+                else
+                    echo -e "\e[1;36m--- [BACKUP CONFIG HISTORY DIFF] ---\e[0m"
+                fi
+                if [ "$add_c" -eq 0 ] && [ "$rem_c" -eq 0 ]; then
+                    echo " -> Both configs are identical."
+                else
+                    _nsdiff_color_file "$diff_tmp" | head -n 2000
+                    local dt_lines
+                    dt_lines=$(wc -l < "$diff_tmp" | tr -d ' ')
+                    [ "${dt_lines:-0}" -gt 2000 ] && echo "... [TRUNCATED at 2000 of ${dt_lines} diff lines -- run interactive 'nsdiff' to view full]"
+                fi
+                echo ""
+            elif [ "$s_add" -eq 0 ] && [ "$s_rem" -eq 0 ] && [ "$p_mod" -gt 0 ]; then
+                echo " -> Suppressed ${p_mod} raw ns_running_config.conf implicit-default lines (run interactive 'nsdiff' to view raw diff)."
+                echo ""
+            fi
+
+            # Show recent saved history: ns.conf.0 -> ns.conf (when not already the primary pair)
+            local cfg_dir cur_saved
+            cur_saved=$([ "$backup_hist_mode" -eq 1 ] && echo "$f2" || echo "$f1")
+            cfg_dir=$(dirname "$cur_saved")
+            if [ "$backup_hist_mode" -eq 0 ] && [ -r "$cfg_dir/ns.conf.0" ]; then
+                local p_tmp p_add p_rem
+                p_tmp=$(mktemp "/tmp/ns_diff_p.XXXXXX")
+                diff -u -L "$cfg_dir/ns.conf.0" -L "$cur_saved" <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$cfg_dir/ns.conf.0") <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$cur_saved") > "$p_tmp" 2>/dev/null
+                p_add=$(grep -cE '^\+[^+]' "$p_tmp" 2>/dev/null || echo 0)
+                p_rem=$(grep -cE '^-[^-]' "$p_tmp" 2>/dev/null || echo 0)
                 echo -e "\e[1;36m--- [RECENT SAVED CONFIG CHANGES: ns.conf.0 -> ns.conf] ---\e[0m"
-                local p_add p_rem
-                p_add=$(diff -u <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$prev_saved") <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f1") 2>/dev/null | grep -cE '^\+[^+]')
-                p_rem=$(diff -u <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$prev_saved") <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f1") 2>/dev/null | grep -cE '^-[^-]')
                 echo "  [SAVED DIFF]: +${p_add} / -${p_rem} lines between ns.conf.0 and current ns.conf"
                 if [ "$p_add" -eq 0 ] && [ "$p_rem" -eq 0 ]; then
                     echo " -> ns.conf.0 and ns.conf are identical."
                 else
-                    diff -u -L "$prev_saved" -L "$f1" <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$prev_saved") <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f1") | awk '
-                        /^---/ || /^\+\+\+/ { printf "\033[1;36m%s\033[0m\n", $0; next }
-                        /^@@/               { printf "\033[35m%s\033[0m\n", $0; next }
-                        /^-/                { printf "\033[31m%s\033[0m\n", $0; next }
-                        /^\+/               { printf "\033[32m%s\033[0m\n", $0; next }
-                        { print }
-                    '
+                    _nsdiff_color_file "$p_tmp" | head -n 1500
                 fi
+                rm -f "$p_tmp"
                 echo ""
             fi
-            if [ "$s_add" -eq 0 ] && [ "$s_rem" -eq 0 ] && [ "$p_mod" -gt 0 ]; then
-                echo " -> Suppressed ${p_mod} raw ns_running_config.conf implicit-default lines (run interactive 'nsdiff' to view raw diff)."
+
+            # Also show pre-upgrade snapshot diff (latest ns.conf.NS* -> ns.conf) when present
+            local upg_snap
+            upg_snap=$(find "$cfg_dir" -maxdepth 1 -type f -name "ns.conf.NS*" 2>/dev/null | _ns_sort_v | tail -n 1)
+            if [ -n "$upg_snap" ] && [ "$upg_snap" != "$f1" ]; then
+                local u_tmp u_add u_rem
+                u_tmp=$(mktemp "/tmp/ns_diff_u.XXXXXX")
+                diff -u -L "$upg_snap" -L "$cur_saved" <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$upg_snap") <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$cur_saved") > "$u_tmp" 2>/dev/null
+                u_add=$(grep -cE '^\+[^+]' "$u_tmp" 2>/dev/null || echo 0)
+                u_rem=$(grep -cE '^-[^-]' "$u_tmp" 2>/dev/null || echo 0)
+                echo -e "\e[1;36m--- [PRE-UPGRADE SNAPSHOT DIFF: $(basename "$upg_snap") -> ns.conf] ---\e[0m"
+                echo "  [UPGRADE DIFF]: +${u_add} / -${u_rem} lines"
+                if [ "$u_add" -eq 0 ] && [ "$u_rem" -eq 0 ]; then
+                    echo " -> Identical to pre-upgrade snapshot."
+                else
+                    _nsdiff_color_file "$u_tmp" | head -n 1500
+                fi
+                rm -f "$u_tmp"
+                echo ""
             fi
         else
             echo -e "\e[1m--- [FULL UNIFIED DIFF] ---\e[0m"
             if [ "$add_c" -eq 0 ] && [ "$rem_c" -eq 0 ]; then
                 echo " -> Both configs are identical."
             else
-                diff -u -L "$f1" -L "$f2" <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f1") <(sed '/^[[:space:]]*Done[[:space:]]*$/d' "$f2") | awk '
-                    /^---/ || /^\+\+\+/ { printf "\033[1;36m%s\033[0m\n", $0; next }
-                    /^@@/               { printf "\033[35m%s\033[0m\n", $0; next }
-                    /^-/                { printf "\033[31m%s\033[0m\n", $0; next }
-                    /^\+/               { printf "\033[32m%s\033[0m\n", $0; next }
-                    { print }
-                '
+                _nsdiff_color_file "$diff_tmp"
             fi
         fi
     }
@@ -1261,7 +1553,8 @@ nsdiff() {
     else
         _nsdiff_render | _nspage
     fi
-    unset -f _nsdiff_classify _nsdiff_render
+    rm -f "$diff_tmp"
+    unset -f _nsdiff_classify _nsdiff_color_file _nsdiff_render
 }
 
 # --------------------------------------------------------------------
@@ -1477,6 +1770,104 @@ nscerts() {
         if [ "$MODE" = "expired" ] && [ "$found_any" -eq 0 ]; then
             echo " -> Clean (No expired certificates found)."
         fi
+    elif [ -n "$CONF" ] && [ -d "$_NS_ROOT/nsconfig/ssl" ] && _have openssl; then
+        echo -e "\e[90m['show ssl certKey' absent -- running OFFLINE openssl audit on nsconfig/ssl/]\e[0m\n"
+        local ssl_dir="$_NS_ROOT/nsconfig/ssl"
+        local found_any=0
+        while IFS='|' read -r cname cfile kfile; do
+            [ -z "$cname" ] && continue
+            if [ -n "$FILTER" ] && ! echo "$cname" | grep -qi -- "$FILTER"; then
+                continue
+            fi
+            local cpath="$cfile"
+            [[ "$cpath" != /* ]] && cpath="$ssl_dir/$cfile"
+            [ ! -r "$cpath" ] && [ -r "$ssl_dir/$(basename "$cfile")" ] && cpath="$ssl_dir/$(basename "$cfile")"
+
+            if [ ! -r "$cpath" ]; then
+                found_any=1
+                echo -e "\e[31m  [MISSING] $cname | Cert file not found: $cfile\e[0m"
+                _show_chain_and_bindings "$cname"
+                continue
+            fi
+
+            local endd sigalg subj status_tag="VALID"
+            endd=$(openssl x509 -in "$cpath" -noout -enddate 2>/dev/null | cut -d= -f2)
+            sigalg=$(openssl x509 -in "$cpath" -noout -text 2>/dev/null | grep -m1 "Signature Algorithm:" | awk -F: '{print $2}' | xargs)
+            subj=$(openssl x509 -in "$cpath" -noout -subject 2>/dev/null | sed 's/^subject=//' | xargs)
+            if [ -z "$endd" ]; then
+                if [ "$MODE" != "expired" ]; then
+                    found_any=1
+                    echo -e "\e[33m  [UNREAD]  $cname | Could not decode X.509 PEM/DER ($cfile)\e[0m"
+                fi
+                continue
+            fi
+
+            if ! openssl x509 -in "$cpath" -noout -checkend 0 >/dev/null 2>&1; then
+                status_tag="EXPIRED"
+            elif ! openssl x509 -in "$cpath" -noout -checkend 2592000 >/dev/null 2>&1; then
+                status_tag="SOON"
+            fi
+
+            local key_note=""
+            if [ -n "$kfile" ]; then
+                local kpath="$kfile"
+                [[ "$kpath" != /* ]] && kpath="$ssl_dir/$kfile"
+                [ ! -r "$kpath" ] && [ -r "$ssl_dir/$(basename "$kfile")" ] && kpath="$ssl_dir/$(basename "$kfile")"
+                if [ ! -r "$kpath" ]; then
+                    key_note=" | [KEY MISSING: $kfile]"
+                else
+                    local cpub kpub
+                    cpub=$(openssl x509 -in "$cpath" -noout -pubkey 2>/dev/null | tr -d '\r\n')
+                    kpub=$(openssl pkey -in "$kpath" -pubout 2>/dev/null | tr -d '\r\n')
+                    if [ -n "$cpub" ] && [ -n "$kpub" ] && [ "$cpub" != "$kpub" ]; then
+                        key_note=" | [KEY MISMATCH!]"
+                    fi
+                fi
+            fi
+
+            local sha_note=""
+            echo "$sigalg" | grep -qi "sha1" && sha_note=" | [WEAK SHA-1]"
+
+            if [ "$status_tag" = "EXPIRED" ]; then
+                found_any=1
+                echo -e "\e[31m  [EXPIRED] $cname | Expires: $endd${sha_note}${key_note}\e[0m"
+                _show_chain_and_bindings "$cname"
+            elif [ "$MODE" != "expired" ]; then
+                found_any=1
+                if [ "$status_tag" = "SOON" ] || [ -n "$key_note" ] || [ -n "$sha_note" ]; then
+                    echo -e "\e[33m  [$status_tag]    $cname | Expires: $endd${sha_note}${key_note} | $subj\e[0m"
+                    [ -n "$key_note" ] && _show_chain_and_bindings "$cname"
+                else
+                    echo -e "  [VALID]   $cname | Expires: $endd | $subj"
+                fi
+            fi
+        done < <(awk '
+            function parse_tokens(line, out,    n, len, i, ch, inq, tok) {
+                n=0; tok=""; inq=0; len=length(line)
+                for (i=1; i<=len; i++) {
+                    ch = substr(line, i, 1)
+                    if (ch == "\"") { inq = !inq; continue }
+                    if (!inq && (ch == " " || ch == "\t")) { if (tok != "") { n++; out[n]=tok; tok="" } }
+                    else { tok = tok ch }
+                }
+                if (tok != "") { n++; out[n]=tok }
+                return n
+            }
+            /^add ssl certKey / {
+                gsub(/\r/, ""); nt = parse_tokens($0, t)
+                cn = t[4]; cf = ""; kf = ""
+                for (i=5; i<nt; i++) {
+                    if (t[i] == "-cert") cf = t[i+1]
+                    else if (t[i] == "-key") kf = t[i+1]
+                }
+                if (cn != "" && cf != "") print cn "|" cf "|" kf
+            }
+        ' "$CONF" 2>/dev/null)
+        if [ "$MODE" = "expired" ] && [ "$found_any" -eq 0 ]; then
+            echo " -> Clean (No expired or missing certificates found in nsconfig/ssl/)."
+        elif [ "$found_any" -eq 0 ]; then
+            echo " -> No add ssl certKey entries found in ns.conf."
+        fi
     else
         echo -e "\e[90m['show ssl certKey' not found -- showing chains & bindings from ns.conf]\e[0m"
         nscerts -b "$FILTER"
@@ -1516,7 +1907,9 @@ nssec() {
         local ps_files=() psf
         while IFS= read -r psf; do [ -n "$psf" ] && ps_files+=("$psf"); done < <(find "$sroot" -maxdepth 3 -type f \( -name "ps-alux*" -o -name "ps-aux*" \) 2>/dev/null)
         local SUSP=""
-        if [ ${#ps_files[@]} -gt 0 ]; then
+        if [ "$_NS_TYPE" = "BACKUP_FULL" ] || [ "$_NS_TYPE" = "BACKUP_BASIC" ] || [ "$_NS_TYPE" = "NSCONF" ]; then
+            echo "  -> N/A (process snapshot not included in $_NS_TYPE)."
+        elif [ ${#ps_files[@]} -gt 0 ]; then
             local wl_proc='/netscaler/|/var/mastools/|/var/python/|/mps/|/usr/sbin/|/usr/libexec/|/sbin/|gunicorn|bufdaemon|mastools_monit\.sh|nsproflog\.sh|customsnmpd|nstelemetry|postgres|redis-server|monit|rsyslogd|ntpd|sshd:|pitboss|aslearn|nsnetsvc|mas_'
             local ioc_proc='nc[[:space:]]+-[a-z]*e|/dev/tcp/|base64[[:space:]]+-d|python[0-9.]*[[:space:]]+-c|perl[[:space:]]+-e|php[[:space:]]+-r|(curl|wget)[[:space:]].*(\|[[:space:]]*(sh|bash)|-O[[:space:]]*/tmp)|/tmp/\.|/var/tmp/\.|/dev/shm/|chmod[[:space:]]+\+x[[:space:]]+/tmp'
             SUSP=$(LC_ALL=C grep -HinE "$ioc_proc" "${ps_files[@]}" 2>/dev/null | LC_ALL=C sed 's|^/[^:]*/||' | head -n 15)
@@ -1535,12 +1928,12 @@ nssec() {
         # 2. Webshell & Tampered Web Root Audit (CVE-2023-3519 / LogonPoint / ns_gui / vpn)
         echo -e "\n\e[1;36m[2. Webshell & Tampered Web Root Hunt]:\e[0m"
         local ws_dirs=() wd
-        for wd in "$sroot/netscaler/logon/LogonPoint" "$sroot/var/netscaler/logon/LogonPoint" "$sroot/var/vpn/vpn" "$sroot/netscaler/ns_gui"; do
+        for wd in "$sroot/netscaler/logon/LogonPoint" "$sroot/var/netscaler/logon/LogonPoint" "$sroot/var/netscaler/logon/themes" "$sroot/var/vpn/vpn" "$sroot/var/vpn/themes" "$sroot/netscaler/ns_gui" "$sroot/nsconfig/htmlinjection"; do
             [ -d "$wd" ] && ws_dirs+=("$wd")
         done
         local WS_HITS=""
         if [ ${#ws_dirs[@]} -gt 0 ]; then
-            WS_HITS=$(find "${ws_dirs[@]}" -maxdepth 4 -type f \( -name "*.php" -o -name "*.jsp" -o -name "*.phtml" -o -name "*.py" -o -name "*.sh" -o -name "*.pl" \) 2>/dev/null | grep -viE '/(logout|index|login|epa|tmindex|receiver|resources)/|nstrace|logonpoint/custom/script\.js' | head -n 20)
+            WS_HITS=$(find "${ws_dirs[@]}" -maxdepth 4 -type f \( -name "*.php" -o -name "*.jsp" -o -name "*.phtml" -o -name "*.py" -o -name "*.sh" -o -name "*.pl" \) 2>/dev/null | grep -viE '/(logout|index|login|epa|tmindex|receiver|resources)/|nstrace|logonpoint/custom/script\.js|themes/EULA/eula_upgrade\.pl' | head -n 20)
         fi
         if [ -n "$WS_HITS" ]; then
             sec_flags=$((sec_flags + 1))
@@ -1653,9 +2046,9 @@ nssec() {
                 [ -n "$VPN_FAIL" ] && echo "$VPN_FAIL" | sed 's/^/    /' || echo "    -> No Gateway login failures found."
 
                 local bleed_cnt waf_cnt bot_cnt
-                bleed_cnt=$(LC_ALL=C zgrep -ic '/oauth/idp/\.well-known/openid-configuration' "${nsl_files[@]}" 2>/dev/null | awk '{s+=$1} END {print s+0}')
-                waf_cnt=$(LC_ALL=C zgrep -cE 'APPFW_.*(BLOCKED|DROPPED|VIOLATION)' "${nsl_files[@]}" 2>/dev/null | awk '{s+=$1} END {print s+0}')
-                bot_cnt=$(LC_ALL=C zgrep -cE 'BOT_.*_BLOCKED' "${nsl_files[@]}" 2>/dev/null | awk '{s+=$1} END {print s+0}')
+                bleed_cnt=$(LC_ALL=C zgrep -ihc '/oauth/idp/\.well-known/openid-configuration' "${nsl_files[@]}" 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}')
+                waf_cnt=$(LC_ALL=C zgrep -hcE 'APPFW_.*(BLOCKED|DROPPED|VIOLATION)' "${nsl_files[@]}" 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}')
+                bot_cnt=$(LC_ALL=C zgrep -hcE 'BOT_.*_BLOCKED' "${nsl_files[@]}" 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}')
                 if [ "$bleed_cnt" -gt 0 ]; then
                     sec_flags=$((sec_flags + 1))
                     echo -e "\e[31m  [EXPLOIT PROBE] /oauth/idp/.well-known/openid-configuration hits: $bleed_cnt (check CVE-2023-4966)\e[0m"
@@ -1827,7 +2220,7 @@ nsnotice() {
     esac
     _ns_ctx || return 1
     echo -e "\n\e[1m[Hunting Monitor UP/DOWN Flaps in /var/log/notice.log*...]\e[0m"
-    find "$_NS_ROOT/var/log" -maxdepth 1 -name "notice.log*" -exec zgrep -HinE "EVENT DEVICE(UP|DOWN)|MON_PROBE" {} + 2>/dev/null | grep -viE "ns_cleanup|telemetry_orchestrator" | grep -i -- "${1:-.}" | _nspage
+    find "$_NS_ROOT/var/log" -maxdepth 1 -name "notice.log*" -exec zgrep -HinE "EVENT DEVICE(UP|DOWN)|MON_PROBE|MONITOR_FAILURE|EVENT.*(UP|DOWN)" {} + 2>/dev/null | grep -viE "ns_cleanup|telemetry_orchestrator" | grep -i -- "${1:-.}" | _nspage
 }
 
 nswaf() {
@@ -1938,7 +2331,11 @@ nscfg() {
     _ns_ctx || return 1
     if [ -z "$1" ]; then
         local files=() f
-        while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(find "$_NS_ROOT/nsconfig" -maxdepth 1 -name "ns.conf*" 2>/dev/null | _ns_sort_v)
+        if [ -d "$_NS_ROOT/nsconfig" ]; then
+            while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(find "$_NS_ROOT/nsconfig" -maxdepth 1 -name "ns.conf*" 2>/dev/null | _ns_sort_v)
+        elif [ -n "$_NS_CONF" ] && [ -r "$_NS_CONF" ]; then
+            files+=("$_NS_CONF")
+        fi
         if [ ${#files[@]} -eq 0 ]; then echo "No ns.conf files found."; return 0; fi
         local i choice=""
         for i in "${!files[@]}"; do
@@ -1950,7 +2347,7 @@ nscfg() {
             fi
         done
     else
-        find "$_NS_ROOT/nsconfig" -maxdepth 1 -name "ns.conf*" -exec grep -HinE -- "$1" {} + 2>/dev/null | _nspage
+        if [ -d "$_NS_ROOT/nsconfig" ]; then find "$_NS_ROOT/nsconfig" -maxdepth 1 -name "ns.conf*" -exec grep -HinE -- "$1" {} + 2>/dev/null | _nspage; elif [ -n "$_NS_CONF" ] && [ -r "$_NS_CONF" ]; then grep -HinE -- "$1" "$_NS_CONF" 2>/dev/null | _nspage; else echo "No ns.conf found."; fi
     fi
 }
 
