@@ -593,7 +593,7 @@ Follow the session in order to isolate the exact failing hop:
 | Path | Role |
 | :--- | :--- |
 | **`ns_toolkit/`** | The `v3.3-modular` FreeBSD Bash toolkit: `bashrc_loader.sh`, `load_toolkit.sh`, `00_core.sh`, `10_adc_tools.sh`, **`15_config_audit.sh`**, **`18_gw_cvad.sh`** *(new)*, `20_mps_tools.sh`, `30_triage_engine.sh`, `90_help.sh`, `ns_dryrun_test.sh` (**142-check verification harness**), and `ns_toolkit/README.md`. |
-| **`BundleDropPrompt.md`** | Self-adapting offline handoff prompt for AI assistants (`v3.2`): keeps diagnosis hypothesis-driven (tools optional, never pigeonholed), pairs every toolkit shortcut with raw native FreeBSD commands, handles both cold starts and attached `nsdeep` dossiers (`00_`–`07_`), and enforces customer-safe phrasing. |
+| **`BundleDropPrompt.md`** | Self-adapting offline handoff prompt for AI assistants (`v3.3`): keeps diagnosis hypothesis-driven (tools optional, never pigeonholed), pairs every toolkit shortcut with raw native FreeBSD commands, handles both cold starts and attached `nsdeep` dossiers (`00_`–`07_`), and enforces customer-safe phrasing. |
 | **`NetscalerNewCasePrompt.md`** | Primary AI mentor prompt for case kickoff, live calls, and customer updates—enforcing evidence-backed "Probable Cause" analysis, plain-text corporate-safe customer drafts, and tight pacing. |
 | **`sample_directory_structures/`** | Annotated sample directory trees for every NetScaler appliance & backup type: `adc_vpx.txt`, `adc_mpx_and_vpx_on_sdx.txt`, `blx_linux.txt`, `sdx_svm_and_dom0.txt`, `console_adm.txt`, `console_agent.txt`, **`netscaler_backup_basic.txt`**, **`netscaler_backup_full.txt`**, and `triage_output_layout.txt`. |
 | **`LoginApps.bat`** | Optional Windows helper script for launching daily support tools. |
