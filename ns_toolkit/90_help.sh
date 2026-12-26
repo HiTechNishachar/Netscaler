@@ -55,7 +55,7 @@ nsusage() {
         echo "      <CASE>_<Node>_05_config_diff.txt     -> (ADC/BLX) Complete Saved ns.conf vs Running config diff"
         echo "      <CASE>_<Node>_06_session_rec.txt     -> Your manual 'rec' session transcript (clean plain text)"
         echo ""
-        echo "  Automatic 5-Way Detection Priority: SDX -> Agent -> Console (ADM) -> BLX -> ADC"
+        echo "  Automatic 8-Way Detection: SDX -> Agent -> Console -> BLX -> Backups -> ADC -> ns.conf"
         echo "  Read-Only Guarantee : Customer logs & .gz archives are NEVER extracted or modified."
     }
 
@@ -106,19 +106,19 @@ nsusage() {
         echo "      Firmware, Serial, Host ID, HA State, Active Admin Partitions, 3-Tier Clock/TZ"
         echo "      (date.out -> showtech/showcmds -> ns.log local-vs-GMT offset + NTP), CPU & RAM."
         echo ""
-        echo "  nsips [name_or_ip | -v [q] | -s | -w <name_or_ip>]"
-        echo "      Maps NSIP/SNIPs, VIPs & backend servers from ns.conf. Passing a VIP name or IP"
-        echo "      traces CS -> LB/VPN -> Service/SG -> Backend IPs and prints a Wireshark filter."
+        echo "  nsips [-p <part>] [name_or_ip | -v [q] | -s | -w <name_or_ip>]"
+        echo "      Quote-aware IPv4/IPv6/GSLB topology from ns.conf (optional -p <partition>)."
+        echo "      Traces CS -> LB/VPN -> Service/SG -> Backends + ip.addr/ipv6.addr Wireshark filter."
         echo "      -v = VIPs only | -s = SNIPs/VLANs/NetProfiles/routes | -w = Wireshark filter only."
         echo ""
-        echo "  nslist [name | -v [q] | -s [q] | -g [q] | -d <name>]"
+        echo "  nslist [-p <part>] [name | -v [q] | -s [q] | -g [q] | -d <name>]"
         echo "      Lists Virtual Servers (-v), Services (-s), ServiceGroups (-g) with member counts,"
         echo "      or full definition, bindings, SSL config & live showcmds status for <name>."
         echo ""
-        echo "  nsdiff [-q | -f | <fileA> <fileB>]"
+        echo "  nsdiff [-q | -f | <fileOrDirA> <fileOrDirB>]"
         echo "      Compares NetScaler configs with Firmware Version, Timestamp & +added/-removed."
         echo "      (none) = Interactive 2-step picker (Saved & Running on top; UPGRADE/NEW/OLD tagged)"
-        echo "      -q = 1-line unsaved drift check | -f = full non-interactive Saved vs Running diff."
+        echo "      -q = 1-line unsaved drift | -f = Saved/Running (or Backup history) | dirA dirB = bundle diff."
         echo ""
         echo "  nslic"
         echo "      Full Licensing & LAS audit: live 'show ns license*' from showcmds.txt, decodes"
@@ -128,11 +128,17 @@ nsusage() {
         echo ""
         echo "  nscerts [name | -e | -b [name]]"
         echo "      Quote-aware SSL certificate audit (handles space-separated cert names cleanly)."
+        echo "      Runs live showcmds OR offline openssl (expiry, SHA-1, key-match) on Full Backups."
         echo "      (none) = all certs + chains/bindings for EXPIRED | -e = EXPIRED only | -b = all chains."
+        echo ""
+        echo "  nsaudit [--upgrade | --bindings | --aaa | --backup] [-p <part>] [file]"
+        echo "      Static ns.conf & Backup auditor: classic policy upgrade blockers, legacy .lic,"
+        echo "      SNI-no-fallback, dangling CS/LB/cert refs, nFactor/SAML/LDAP, ZebOS & restore keys."
         echo ""
         echo "  nsha   |  nssec"
         echo "      nsha  : HA node state, syncFailures, offline/newnslog HA events & nssynclog status."
-        echo "      nssec : Suspicious processes, LogonPoint web shell check, Top 10 SSH & VPN logins."
+        echo "      nssec : 6-part threat hunt (whitelisted processes, webshells/themes, cron/SSH"
+        echo "              persistence, local admins/weak TLS, auth logins & Citrix-Bleed/WAF counts)."
     }
 
     _nsu_mps() {
@@ -180,7 +186,8 @@ nsusage() {
         echo "        1) Side-by-side Clock & Timezone alignment table"
         echo "        2) ADC actual build vs Console polled build (ns.csv / managed_device.csv)"
         echo "        3) Two-way ADC nitro.log/admautoreg.log <-> Console/Agent log correlation"
-        echo "      Use -s to save plain-text report to <CASE_NUM>_triage/00_cross_bundle_match.txt."
+        echo "      Auto-detects pairing (ADC+Console, HA Pair, Same-Node Snapshots + firmware jumps),"
+        echo "      summarizes API pollers, and saves <CASE_NUM>_00_cross_bundle_match.txt with -s."
     }
 
     _nsu_logs() {
@@ -225,7 +232,7 @@ nsusage() {
 
     {
         echo -e "\n\e[1m================================================================================\e[0m"
-        echo -e "\e[1m  NETSCALER ANALYSIS TOOLKIT v${_NS_TOOLKIT_VERSION:-3.0} -- EXPLANATORY COMMAND REFERENCE\e[0m"
+        echo -e "\e[1m  NETSCALER ANALYSIS TOOLKIT v${_NS_TOOLKIT_VERSION:-3.1} -- EXPLANATORY COMMAND REFERENCE\e[0m"
         echo -e "\e[1m  Crafted & Maintained by: Brahma Datt  |  Run '<command> -h' for full options\e[0m"
         echo -e "\e[1m================================================================================\e[0m"
 
