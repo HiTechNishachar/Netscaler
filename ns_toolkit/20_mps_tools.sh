@@ -133,7 +133,7 @@ mpshealth() {
         if [ -n "$ps_f" ]; then
             echo -e "\n  [Key MPS/DB/Agent Daemons]:"
             local pg_idle_cnt
-            pg_idle_cnt=$(grep -icE 'postgres:.*idle' "$ps_f" 2>/dev/null || echo 0)
+            pg_idle_cnt=$(grep -icE 'postgres:.*idle' "$ps_f" 2>/dev/null | awk '{s+=$1} END {print s+0}')
             [ "${pg_idle_cnt:-0}" -gt 0 ] && echo "    [Summary] Postgres idle backends: $pg_idle_cnt (collapsed)"
             grep -iE 'mps_|postgres|redis|nstelemetry|lstream|nsulfd|sdc|gunicorn|mas_' "$ps_f" 2>/dev/null | grep -viE 'postgres:.*idle' | head -n 30 | sed 's/^/    /' || echo "    -> No matching daemons found."
         fi
@@ -350,7 +350,7 @@ mpsagent() {
         while IFS= read -r axf; do [ -n "$axf" ] && aux_files+=("$axf"); done < <(_ns_collect_logs "$logdir" 2 "agent_self_healing.log" "agent_diag*.log*" "agent_upgrade.log")
         local aux_hits=""
         if [ ${#aux_files[@]} -gt 0 ]; then
-            aux_hits=$(LC_ALL=C zgrep -HinE "error|fail|restart|crash|timeout|exception|upgrade" "${aux_files[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | LC_ALL=C cut -c1-350 | tail -n 20)
+            aux_hits=$(LC_ALL=C zgrep -HinE "ERROR|WARN|FAIL|CRITICAL|restart|crash|timeout|exception|Traceback" "${aux_files[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE '\[Debug\]|\[INFO\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | LC_ALL=C cut -c1-350 | tail -n 20)
         fi
         _ns_spin_stop
         [ -n "$aux_hits" ] && echo "$aux_hits" | sed 's/^/  /' || echo "  -> No self-healing/diag/upgrade errors found."
@@ -516,7 +516,7 @@ mpsdb() {
         echo -e "\n\e[1;36m[2. DB Corruption Check (DbCorruptionCheck.log)]:\e[0m"
         if [ -s "$logdir/DbCorruptionCheck.log" ]; then
             local ok_tbls
-            ok_tbls=$(grep -ic "Table is healthy" "$logdir/DbCorruptionCheck.log" 2>/dev/null || echo 0)
+            ok_tbls=$(grep -ic "Table is healthy" "$logdir/DbCorruptionCheck.log" 2>/dev/null | awk '{s+=$1} END {print s+0}')
             [ "${ok_tbls:-0}" -gt 0 ] && echo "  -> Healthy tables verified: $ok_tbls"
             local corr_hits
             corr_hits=$(grep -iE 'corrupt|error|fail|invalid|panic|damaged' "$logdir/DbCorruptionCheck.log" 2>/dev/null | grep -viE 'Table is healthy|Verifying table' | tail -n 15)
@@ -896,7 +896,7 @@ nsmatch() {
                 echo "Options:"
                 echo "  [IP_or_CVE]   Optional target ADC IP, Console IP, or CVE ID to correlate."
                 echo "                (If omitted, auto-extracts ADC NSIPs from discovered ADC bundles.)"
-                echo "  -s, --save    Save plain-text report to <CASE_NUM>_triage/00_cross_bundle_match.txt"
+                echo "  -s, --save    Save plain-text report to <CASE_NUM>_triage/<CASE_NUM>_00_cross_bundle_match.txt"
                 echo ""
                 echo "Examples:"
                 echo "  nsmatch                   -> Auto-correlate all bundles in the case folder"
@@ -941,7 +941,7 @@ nsmatch() {
     # Resolve case_num for -s save path
     local cnum="${case_root##*/}"
     local out_base="$case_root/${cnum}_triage"
-    local out_file="$out_base/00_cross_bundle_match.txt"
+    local out_file="$out_base/${cnum}_00_cross_bundle_match.txt"
 
     _nsmatch_render() {
         # Helper: collect active + newest max_rot files per base, ordered oldest->newest so tail shows newest events
