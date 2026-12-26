@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# NetScaler Modular Toolkit v3.0 - End-to-End 5-Layout Dry-Run Harness
+# NetScaler Modular Toolkit v3.1 - End-to-End 5-Layout Dry-Run Harness
 # Usage: bash ns_dryrun_test.sh [path_to_load_toolkit.sh] [output_report_file]
 # ==============================================================================
 set -u
@@ -193,7 +193,7 @@ SKIP=0
 
 {
     echo "================================================================================"
-    echo "NETSCALER MODULAR TOOLKIT v3.0 -- END-TO-END DRY-RUN REPORT"
+    echo "NETSCALER MODULAR TOOLKIT v3.1 -- END-TO-END DRY-RUN REPORT"
     echo "Loader Script : $TARGET_LOADER"
     echo "Toolkit Dir   : $TARGET_DIR"
     echo "Generated At  : $(date)"
@@ -729,6 +729,281 @@ EOF
         PASS=$((PASS + 1))
     else
         echo "[FAIL] [ADV-SMART-NAMES] Smart filename prefixing missing!"
+        FAIL=$((FAIL + 1))
+    fi
+
+
+    echo -e "\n=== [PHASE 10: v3.1 PRODUCTION BUGS, QOL & BACKUP/NSCONF REGRESSION SUITE] ==="
+
+    # Assert 29: Option D Banner + Rotating Sassy Quote renders cleanly without errors
+    b_out=$(bash -i -c "unset _NS_QUIET_LOAD _NS_REC_ACTIVE; source '$TARGET_LOADER'" </dev/null 2>&1)
+    if echo "$b_out" | grep -q "by Brahma Datt" && echo "$b_out" | grep -q '  > "' && echo "$b_out" | grep -q "v3.1-modular"; then
+        echo "[PASS] [V31-BANNER] Option D banner & rotating sassy quote rendered cleanly."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V31-BANNER] Banner or rotating quote missing!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    # Assert 30 & 31: Standalone SDX Dom0 bug-report-* does NOT hijack numeric case root + df-alT.out 97% /dev/sda1 DOES alert!
+    DOM0_CASE="$TMP_BASE/101980001"
+    D0_ONLY="$DOM0_CASE/bug-report-20261226120000"
+    D0_ADC="$DOM0_CASE/collector_P_10.50.1.10_26Dec2026_12_00"
+    mkdir -p "$D0_ONLY/etc" "$D0_ADC/nsconfig"
+    echo "PRODUCT_VERSION='8.2.0'" > "$D0_ONLY/etc/sdx-inventory"
+    echo "Sat Dec 26 12:00:00 UTC 2026" > "$D0_ONLY/curtime.out"
+    printf "Filesystem Type 1K-blocks Used Available Use%% Mounted on\n/dev/sda1 ext3 18000000 17500000 500000 97%% /\n" > "$D0_ONLY/df-alT.out"
+    printf "PS1_Fault | 0x0 | discrete | ok\n" > "$D0_ONLY/ipmitool-sensor-list.txt"
+    printf "#NS14.1 Build 66.62\nset ns config -IPAddress 10.50.1.10 -netmask 255.255.255.0\n" > "$D0_ADC/nsconfig/ns.conf"
+
+    d0_disc=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$DOM0_CASE' && _ns_discover_bundles '.'" </dev/null 2>/dev/null)
+    d0_root=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$D0_ONLY' && nsctx" </dev/null 2>&1)
+    if echo "$d0_disc" | grep -q "SDX|./bug-report-20261226120000" && echo "$d0_disc" | grep -q "ADC|./collector_P_10.50.1.10" && echo "$d0_root" | grep -q "\[Root\].*bug-report-20261226120000"; then
+        echo "[PASS] [V31-DOM0-NOHIJACK] Standalone bug-report-* stayed isolated & did NOT hijack numeric case root."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V31-DOM0-NOHIJACK] Standalone bug-report-* hijacked case root or broke discovery!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    d0_tri=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$D0_ONLY' && nstriage -q" </dev/null 2>&1)
+    if echo "$d0_tri" | grep -q "SDX Dom0 disk partition >=90% full" && echo "$d0_tri" | grep -q "curtime.out" && ! echo "$d0_tri" | grep -q "SDX IPMI hardware sensor"; then
+        echo "[PASS] [V31-DOM0-DF-TZ-IPMI] Dom0 /dev/sda1 97% fired [CRITICAL], curtime.out parsed & healthy PS1_Fault sensor stayed clean."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V31-DOM0-DF-TZ-IPMI] Dom0 df-alT 97% missed, curtime.out missed, or healthy IPMI false-positived!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    # Assert 32: Healthy SMART (RAW=0) & Healthy IPMI sensor name (PS1_Fault | ok) produce ZERO false [CRITICAL]
+    SMART_DIR="$TMP_BASE/101980002/collector_P_10.50.2.10_26Dec2026_12_00"
+    mkdir -p "$SMART_DIR"/{nsconfig,shell,var/log}
+    printf "#NS14.1 Build 66.62\nset ns config -IPAddress 10.50.2.10 -netmask 255.255.255.0\n" > "$SMART_DIR/nsconfig/ns.conf"
+    cat << 'EOF' > "$SMART_DIR/shell/smartctl_ada0.out"
+SMART overall-health self-assessment test result: PASSED
+  5 Reallocated_Sector_Ct   0x0033   100   100   010    Pre-fail  Always       -       0
+198 Offline_Uncorrectable   0x0030   100   100   000    Old_age   Offline      -       0
+EOF
+    printf "PS1_Fault | 0x0 | discrete | ok\nFan_Fail_1 | 4200 | RPM | ok\n" > "$SMART_DIR/shell/ipmitool_sensor_list.out"
+    out_sm_ok=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$SMART_DIR' && nstriage -q" </dev/null 2>&1)
+    if ! echo "$out_sm_ok" | grep -q "MPX Hardware / IPMI / PSU / SMART anomaly"; then
+        echo "[PASS] [V31-SMART-IPMI-OK] Healthy smartctl (RAW=0) & PS1_Fault/Fan_Fail_1 sensors produced zero false alerts."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V31-SMART-IPMI-OK] Healthy SMART/IPMI falsely triggered [CRITICAL]!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    # Assert 33: Faulty SMART (Reallocated_Sector_Ct RAW=12) DOES trigger [CRITICAL]
+    sed -i.bak 's/Reallocated_Sector_Ct.*0$/Reallocated_Sector_Ct   0x0033   090   090   010    Pre-fail  Always       -       12/' "$SMART_DIR/shell/smartctl_ada0.out" 2>/dev/null || true
+    rm -f "$SMART_DIR/shell/smartctl_ada0.out.bak"
+    out_sm_bad=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$SMART_DIR' && nstriage -q" </dev/null 2>&1)
+    if echo "$out_sm_bad" | grep -q "MPX Hardware / IPMI / PSU / SMART anomaly" && echo "$out_sm_bad" | grep -q "RAW=12"; then
+        echo "[PASS] [V31-SMART-REAL-FAULT] Faulty SMART (Reallocated_Sector_Ct RAW=12) cleanly flagged [CRITICAL]."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V31-SMART-REAL-FAULT] Faulty SMART drive was missed!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    # Assert 34: Multi-file nssec counters (ns.log + ns.log.0) sum Citrix Bleed + AppFW + Bot accurately
+    printf "Dec 26 12:00:00 ns /oauth/idp/.well-known/openid-configuration\nDec 26 12:00:01 ns APPFW_SQL BLOCKED\nDec 26 12:00:02 ns BOT_SIG_BLOCKED\n" > "$SMART_DIR/var/log/ns.log"
+    printf "Dec 26 11:00:00 ns /oauth/idp/.well-known/openid-configuration\nDec 26 11:00:01 ns APPFW_XSS BLOCKED\nDec 26 11:00:02 ns BOT_SIG_BLOCKED\n" > "$SMART_DIR/var/log/ns.log.0"
+    out_sec_mf=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$SMART_DIR' && nssec" </dev/null 2>&1)
+    if echo "$out_sec_mf" | grep -q "openid-configuration hits: 2" && echo "$out_sec_mf" | grep -q "AppFW blocks: 2 | Bot blocks: 2" && echo "$out_sec_mf" | grep -q "NSSEC VERDICT: REVIEW REQUIRED"; then
+        echo "[PASS] [V31-NSSEC-MULTIFILE] nssec multi-file ns.log* summed Bleed=2, AppFW=2, Bot=2 accurately."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V31-NSSEC-MULTIFILE] nssec multi-file counters returned wrong totals!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    # Assert 35 & 36: Quote-aware nsips/nslist + IPv6 Wireshark filter + GSLB
+    Q_ADC="$TMP_BASE/101980003/collector_P_10.50.3.10_26Dec2026_12_00"
+    mkdir -p "$Q_ADC"/{nsconfig,shell,var/log}
+    cat << 'EOF' > "$Q_ADC/nsconfig/ns.conf"
+#NS14.1 Build 66.62
+set ns config -IPAddress 10.50.3.10 -netmask 255.255.255.0
+add server "Web Server 01" 10.20.1.10
+add service "HTTP Svc 01" "Web Server 01" HTTP 80
+add lb vserver "Prod Portal VIP" SSL 10.50.3.50 443
+bind lb vserver "Prod Portal VIP" "HTTP Svc 01"
+add server srv_v6 2001:db8::20
+add service svc_v6 srv_v6 HTTP 80
+add lb vserver vs_v6 SSL 2001:db8::10 443
+bind lb vserver vs_v6 svc_v6
+add gslb vserver gslb_app SSL
+EOF
+    out_qips=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$Q_ADC' && nsips 'Prod Portal'" </dev/null 2>&1)
+    out_v6=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$Q_ADC' && nsips -w vs_v6" </dev/null 2>&1)
+    if echo "$out_qips" | grep -q "Prod Portal VIP (SSL) -> 10.50.3.50:443" && echo "$out_qips" | grep -q "Web Server 01 (10.20.1.10:80)"; then
+        echo "[PASS] [V31-NSIPS-QUOTED] nsips cleanly parsed & traced quoted VIP/Service/Server with spaces."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V31-NSIPS-QUOTED] nsips broke on quoted vServer/Server/Service names!"
+        FAIL=$((FAIL + 1))
+    fi
+    if echo "$out_v6" | grep -q "ipv6.addr == 2001:db8::10" && echo "$out_v6" | grep -q "ipv6.addr == 2001:db8::20"; then
+        echo "[PASS] [V31-NSIPS-IPV6] nsips -w generated valid ipv6.addr Wireshark filter for VIP & backend."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V31-NSIPS-IPV6] nsips -w failed IPv6 Wireshark filter ($out_v6)!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    # Assert 37 & 38: Quoted-comma las_license_device.csv + human-readable token_exp + real Console log filenames + active cve_upgrade.log
+    C_REAL="$TMP_BASE/101980004/NetScalerConsole/NetScaler_Console_172.16.3.20_14.1-74.34_19Nov2026.mps"
+    mkdir -p "$C_REAL"/{mps,shell,var/log,var/mps/log,var/mps/mpsdb,var/mps/nstelemetry}
+    echo "14.1-74.34" > "$C_REAL/mps/version.conf"
+    echo "-- sql" > "$C_REAL/var/mps/adm_db_schema_dump.sql"
+    echo "tok1234567" > "$C_REAL/var/mps/nstelemetry/telemetry_execution_token.txt"
+    printf 'id,nsip,plt_bw_total,token_exp,hostname,products,nstype,adm_signed_token,activation_status,failure_reason\nu1,172.16.3.4,10000,1797612821,nsvpx1.de,"CNS_A,CNS_B,CNS_C,CNS_D",ns-vpx,EYJ_SECRET_JWT_BLOB,ACTIVE,""\n' > "$C_REAL/var/mps/mpsdb/las_license_device.csv"
+    echo "2026-11-19 10:00:00 FATAL remaining connection slots reserved" > "$C_REAL/var/mps/log/pgxl_node_client_handler.py.log"
+    echo "2026-11-19 10:00:00 ERROR 407 Proxy Authentication Required" > "$C_REAL/var/mps/log/onprem_tlmy_diagnostics.py.log"
+    echo "2026-11-19 10:00:00 [ERROR] netscalermas.cloud.com - Connection Error" > "$C_REAL/var/mps/log/onprem_cloud_connect_diagnostics.log"
+    echo "2026-11-19 10:00:00 ERROR lstreamd drop hit" > "$C_REAL/var/log/lstream.log58"
+    echo "2026-11-19 14:00:00 ERROR ACTIVE_CVE_UPGRADE_HIT" > "$C_REAL/var/mps/log/cve_upgrade.log"
+    for dd in 10 11 12 13 14 15 16; do
+        echo "2026-11-$dd 10:00:00 INFO old" > "$C_REAL/var/mps/log/cve_upgrade.log.2026-11-${dd}_10-00"
+    done
+
+    out_creal_lic=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$C_REAL' && mpslic" </dev/null 2>&1)
+    if echo "$out_creal_lic" | grep -q "ns-vpx" && echo "$out_creal_lic" | grep -q "ACTIVE" && echo "$out_creal_lic" | grep -q "2026-12-18" && ! echo "$out_creal_lic" | grep -q "EYJ_SECRET_JWT_BLOB"; then
+        echo "[PASS] [V31-CSV-EPOCH] mpslic aligned quoted-comma las_license_device.csv cleanly & formatted token_exp (2026-12-18)."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V31-CSV-EPOCH] mpslic column shift or epoch formatting failed!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    out_creal_deep=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$TMP_BASE/101980004/NetScalerConsole' && nsdeep -q" </dev/null 2>&1)
+    c_log04=$(find "$TMP_BASE/101980004/101980004_triage" -name "*_04_recent_logs.txt" 2>/dev/null | head -n 1)
+    if [ -s "$c_log04" ] && grep -q "remaining connection slots" "$c_log04" && grep -q "407 Proxy" "$c_log04" && grep -q "netscalermas.cloud.com" "$c_log04" && grep -q "lstreamd drop hit" "$c_log04" && grep -q "ACTIVE_CVE_UPGRADE_HIT" "$c_log04" && echo "$out_creal_deep" | grep -q "WinSCP folder: $TMP_BASE/101980004/101980004_triage"; then
+        echo "[PASS] [V31-CON-REAL-LOGS-WRAP] All 5 real Console log names + active cve_upgrade.log captured & wrapper printed exact <CASE>_triage path."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V31-CON-REAL-LOGS-WRAP] Real Console log capture or wrapper WinSCP summary path failed!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    # Assert 39: nsdiff -f reveals real unsaved parameter change when Saved < Changed + two-dir nsdiff <dirA> <dirB> works
+    U_DIR="$TMP_BASE/101980005/collector_P_10.50.5.10_26Dec2026_12_00"
+    mkdir -p "$U_DIR"/{nsconfig,shell}
+    printf "#NS14.1 Build 66.62\nset ssl vserver vs1 -tls12 ENABLED\n" > "$U_DIR/nsconfig/ns.conf"
+    printf "#NS14.1 Build 66.62\nset ssl vserver vs1 -tls12 DISABLED -ssl3 ENABLED\n" > "$U_DIR/shell/ns_running_config.conf"
+    printf "exec: show ns info\n    Last Config Changed Time: Fri Dec 25 10:05:00 IST 2026\n    Last Config Saved Time: Fri Dec 25 09:00:00 IST 2026\n" > "$U_DIR/shell/showcmds.txt"
+    out_udiff=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$U_DIR' && nsdiff -f" </dev/null 2>&1)
+    out_2dir=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; nsdiff '$Q_ADC' '$U_DIR'" </dev/null 2>&1)
+    if echo "$out_udiff" | grep -q "\-tls12 DISABLED -ssl3 ENABLED" && echo "$out_2dir" | grep -q "Prod Portal VIP"; then
+        echo "[PASS] [V31-NSDIFF-PARAM-2DIR] nsdiff -f revealed unsaved param change (Saved < Changed) & nsdiff <dirA> <dirB> worked."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V31-NSDIFF-PARAM-2DIR] nsdiff -f unsaved param reveal or two-dir diff failed!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    # Assert 40: SSL separate 'disable lb vserver' ignored + Unused expired cert downgraded from [CRITICAL] to [WARNING]
+    S_DIR="$TMP_BASE/101980006/collector_P_10.50.6.10_26Dec2026_12_00"
+    mkdir -p "$S_DIR"/{nsconfig,shell,var/log}
+    cat << 'EOF' > "$S_DIR/nsconfig/ns.conf"
+#NS14.1 Build 66.62
+add lb vserver vs_dis_sep SSL 10.50.6.50 443
+disable lb vserver vs_dis_sep
+EOF
+    cat << 'EOF' > "$S_DIR/shell/showcmds.txt"
+exec: show ssl certKey
+1) Name: unused_old_cert
+   Status: Expired, Days to expiration: -200
+Done
+EOF
+    out_ssep=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$S_DIR' && nstriage -q" </dev/null 2>&1)
+    if ! echo "$out_ssep" | grep -q "vs_dis_sep" && echo "$out_ssep" | grep -q "\[WARNING\].*Unused expired SSL" && ! echo "$out_ssep" | grep -q "\[CRITICAL\].*Expired SSL"; then
+        echo "[PASS] [V31-SSL-DIS-UNUSED] Separate 'disable vserver' honored & unused expired cert downgraded to [WARNING]."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V31-SSL-DIS-UNUSED] Separate disable vserver or unused-expired-cert split failed!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    # Assert 41-45: BACKUP_FULL (with real openssl certs + key mismatch!), BACKUP_BASIC, NSCONF, nsaudit & Old/ skip
+    BK_CASE="$TMP_BASE/101980007"
+    BK_FULL="$BK_CASE/backupfull/backup"
+    BK_BASIC="$BK_CASE/backupbasic/backup"
+    mkdir -p "$BK_FULL"/{nsconfig/ssl,nsconfig/license,nsconfig/loginschema/LoginSchema,nsconfig/keys/updated,var/netscaler/logon/themes/Default,var/nslog/asl}
+    mkdir -p "$BK_BASIC"/{nsconfig/keys/updated,var/nslog/asl}
+    mkdir -p "$BK_CASE/Old/collector_P_10.99.99.99_01Jan2026_00_00/nsconfig"
+    echo "#NS14.1 Build 1.1" > "$BK_CASE/Old/collector_P_10.99.99.99_01Jan2026_00_00/nsconfig/ns.conf"
+    echo "backupfull.tgz, 3, nsroot, 14.1-74.34, 1798200000" > "$BK_FULL/nsbackup.txt"
+    echo "backupbasic.tgz, 1, nsroot, 14.1-74.34, 1798200000" > "$BK_BASIC/nsbackup.txt"
+    touch "$BK_FULL/nsconfig/.F1.key" "$BK_FULL/nsconfig/.F2.key" "$BK_FULL/nsconfig/.skf" "$BK_FULL/nsconfig/.nscfg_hostuid"
+    touch "$BK_FULL/nsconfig/license/legacy.lic"
+    printf "router bgp 65001\n neighbor 10.1.1.1 remote-as 65002\n" > "$BK_FULL/nsconfig/ZebOS.conf"
+    printf "server 10.1.2.3\n" > "$BK_FULL/nsconfig/ntp.conf"
+    printf "server 10.1.2.3\n" > "$BK_BASIC/nsconfig/ntp.conf"
+    cat << 'EOF' > "$BK_FULL/nsconfig/ns.conf"
+#NS14.1 Build 66.59
+#Last modified Thu Dec 24 10:00:00 2026
+set ns config -IPAddress 10.60.1.10 -netmask 255.255.255.0
+add ssl certKey ck_ok -cert ok.crt -key ok.key
+add ssl certKey ck_mismatch -cert ok.crt -key other.key
+add lb vserver vs_sni_only SSL 10.60.1.50 443
+bind ssl vserver vs_sni_only -certkeyName ck_ok -SNICert
+add filter policy fp_classic ns_true RESET
+add authentication ldapAction ldap_plain -serverIP 10.60.1.20 -serverPort 389 -secType PLAINTEXT
+add authentication samlAction saml_bad -samlIdPCertName ck_ok
+add service svc_usip srv1 HTTP 80 -usip YES
+set ha node -haStatus STAYSECONDARY
+EOF
+    cp "$BK_FULL/nsconfig/ns.conf" "$BK_FULL/nsconfig/ns.conf.0"
+    echo "add server srv_added_later 10.60.1.99" >> "$BK_FULL/nsconfig/ns.conf"
+    cp "$BK_FULL/nsconfig/ns.conf" "$BK_BASIC/nsconfig/ns.conf"
+    cp "$BK_FULL/nsconfig/ns.conf" "$BK_CASE/standalone_ns.conf"
+
+    if command -v openssl >/dev/null 2>&1; then
+        openssl req -x509 -newkey rsa:2048 -nodes -keyout "$BK_FULL/nsconfig/ssl/ok.key" -out "$BK_FULL/nsconfig/ssl/ok.crt" -days 365 -subj "/CN=portal.example.com" >/dev/null 2>&1
+        openssl genrsa -out "$BK_FULL/nsconfig/ssl/other.key" 2048 >/dev/null 2>&1
+    fi
+
+    t_bf=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; _ns_detect_type '$BK_FULL'" </dev/null 2>/dev/null | tail -n 1)
+    t_bb=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; _ns_detect_type '$BK_BASIC'" </dev/null 2>/dev/null | tail -n 1)
+    t_nc=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; _ns_detect_type '$BK_CASE/standalone_ns.conf'" </dev/null 2>/dev/null | tail -n 1)
+    if [ "$t_bf" = "BACKUP_FULL" ] && [ "$t_bb" = "BACKUP_BASIC" ] && [ "$t_nc" = "NSCONF" ]; then
+        echo "[PASS] [V31-8WAY-DETECT] Cleanly detected BACKUP_FULL, BACKUP_BASIC & standalone NSCONF."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V31-8WAY-DETECT] Misclassified backups/nsconf: full=$t_bf basic=$t_bb conf=$t_nc!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    out_aud=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$BK_FULL' && nsaudit" </dev/null 2>&1)
+    if echo "$out_aud" | grep -q "classic policy" && echo "$out_aud" | grep -q "Legacy .lic" && echo "$out_aud" | grep -q "SNICert ONLY" && echo "$out_aud" | grep -q "Plaintext LDAP" && echo "$out_aud" | grep -q "missing -relaystateRule" && echo "$out_aud" | grep -q "STAYSECONDARY" && echo "$out_aud" | grep -q "router bgp 65001" && echo "$out_aud" | grep -q "Restore Keys.*Present=\[\.F1\.key"; then
+        echo "[PASS] [V31-NSAUDIT] nsaudit caught classic policies, .lic blocker, SNI-no-default, plaintext LDAP, SAML, STAYSECONDARY, ZebOS & restore keys."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V31-NSAUDIT] nsaudit missed one or more static config/backup checks!"
+        FAIL=$((FAIL + 1))
+    fi
+
+    if command -v openssl >/dev/null 2>&1; then
+        out_offssl=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$BK_FULL' && nscerts" </dev/null 2>&1)
+        if echo "$out_offssl" | grep -q "OFFLINE openssl audit" && echo "$out_offssl" | grep -q "\[KEY MISMATCH!\]" && echo "$out_offssl" | grep -q "portal.example.com"; then
+            echo "[PASS] [V31-OFFLINE-SSL] Offline openssl nscerts verified valid cert & caught cert-to-key mismatch on BACKUP_FULL."
+            PASS=$((PASS + 1))
+        else
+            echo "[FAIL] [V31-OFFLINE-SSL] Offline openssl nscerts failed on BACKUP_FULL!"
+            FAIL=$((FAIL + 1))
+        fi
+    fi
+
+    out_bkdeep=$(bash -i -c "_NS_QUIET_LOAD=1 source '$TARGET_LOADER' >/dev/null 2>&1; cd '$BK_CASE' && nsdeep -a -q" </dev/null 2>&1)
+    bf_05=$(find "$BK_CASE/101980007_triage" -name "*BackupFull*05_config_diff.txt" 2>/dev/null | head -n 1)
+    bf_02=$(find "$BK_CASE/101980007_triage" -name "*BackupFull*02_show_triage.txt" 2>/dev/null | head -n 1)
+    nc_03=$(find "$BK_CASE/101980007_triage" -name "*Conf*03_system_inventory.txt" 2>/dev/null | head -n 1)
+    if echo "$out_bkdeep" | grep -q "Skipped archived folder(s): Old" && ! echo "$out_bkdeep" | grep -q "10.99.99.99" && [ -s "$bf_05" ] && grep -q "srv_added_later" "$bf_05" && [ -z "$bf_02" ] && [ -s "$nc_03" ]; then
+        echo "[PASS] [V31-BACKUP-NSDEEP-OLD] nsdeep handled BACKUP_FULL (01/03/05, skipped 02/04), BACKUP_BASIC, standalone NSCONF & skipped Old/."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V31-BACKUP-NSDEEP-OLD] Backup/NSCONF nsdeep dossier or Old/ skip failed!"
         FAIL=$((FAIL + 1))
     fi
 
