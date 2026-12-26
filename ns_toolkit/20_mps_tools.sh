@@ -20,18 +20,22 @@ _ns_telemetry_verdict() {
     local tdir="$root/var/mps/nstelemetry"
     local logdir="$root/var/mps/log"
 
-    # ADC/BLX CallHome check if not MPS
+    # ADC/BLX CallHome + Built-in mastools Agent Telemetry check
     if [ "$_NS_TYPE" = "ADC" ] || [ "$_NS_TYPE" = "BLX" ]; then
-        if [ -r "$root/var/log/callhome.log" ]; then
-            if grep -viE '\[Debug\]|"errorcode":[[:space:]]*0|error_code:[[:space:]]*0' "$root/var/log/callhome.log" 2>/dev/null | grep -qiE " 407 |proxy|ssl.*err|tls.*err|certificate|handshake"; then
-                echo "PROXY-TLS BLOCKED|CallHome proxy/TLS error in var/log/callhome.log"
-            elif grep -viE '\[Debug\]|"errorcode":[[:space:]]*0|error_code:[[:space:]]*0' "$root/var/log/callhome.log" 2>/dev/null | grep -qiE "error|fail|timeout|refused"; then
-                echo "FAILING|CallHome upload/connection errors in var/log/callhome.log"
+        local adc_tlogs=() af
+        for af in "$root/var/log/callhome.log" "$root/var/log/mastools_tlmy.py.log" "$root/var/log/mastools_reg.py.log"; do
+            [ -r "$af" ] && adc_tlogs+=("$af")
+        done
+        if [ ${#adc_tlogs[@]} -gt 0 ]; then
+            if LC_ALL=C grep -hviE '\[Debug\]|"errorcode":[[:space:]]*0|error_code:[[:space:]]*0' "${adc_tlogs[@]}" 2>/dev/null | LC_ALL=C grep -qiE " 407 |proxy|ssl.*err|tls.*err|certificate|handshake"; then
+                echo "PROXY-TLS BLOCKED|CallHome/mastools proxy or TLS error in var/log"
+            elif LC_ALL=C grep -hviE '\[Debug\]|"errorcode":[[:space:]]*0|error_code:[[:space:]]*0' "${adc_tlogs[@]}" 2>/dev/null | LC_ALL=C grep -qiE "error|fail|timeout|refused"; then
+                echo "FAILING|CallHome/mastools upload or registration errors (run 'mpstelem')"
             else
-                echo "OK|No CallHome errors in var/log/callhome.log"
+                echo "OK|No CallHome/mastools errors in var/log"
             fi
         else
-            echo "N/A|No callhome.log present"
+            echo "N/A|No callhome.log or mastools telemetry logs present"
         fi
         return 0
     fi
@@ -48,7 +52,7 @@ _ns_telemetry_verdict() {
     fi
 
     local tlogs=() f
-    for f in "$logdir/nstelemetry.log" "$logdir/nstelemetry.log.0" "$logdir/nstelemetry.log.0.gz" "$logdir/tlmy_forwarder.py.log" "$logdir/console_tlmy_download.py.log" "$logdir/service_tlmy_diagnostics.py.log"; do
+    for f in "$logdir/nstelemetry.log" "$logdir/nstelemetry.log.0" "$logdir/nstelemetry.log.0.gz" "$logdir/tlmy_forwarder.py.log" "$logdir/console_tlmy_download.py.log" "$logdir/service_tlmy_diagnostics.py.log" "$logdir/onprem_tlmy_diagnostics.py.log"; do
         [ -f "$f" ] && tlogs+=("$f")
     done
 
@@ -199,7 +203,7 @@ mpshealth() {
             done
             if [ -s "$mroot/var/mps/system_health/ipmi_sensor_list.txt" ]; then
                 local ipmi_bad
-                ipmi_bad=$(grep -iE '\|[[:space:]]*(cr|nc|nr)[[:space:]]*\||fail|fault|degraded|critical|non-recoverable' "$mroot/var/mps/system_health/ipmi_sensor_list.txt" 2>/dev/null | head -n 10)
+                ipmi_bad=$(grep -iE '\|[[:space:]]*(cr|nc|nr|lcr|ucr|lnr|unr|critical|non-recoverable|degraded|fault|failed)[[:space:]]*(\||$)' "$mroot/var/mps/system_health/ipmi_sensor_list.txt" 2>/dev/null | head -n 10)
                 if [ -n "$ipmi_bad" ]; then
                     echo "  [IPMI Sensor Alerts]:"
                     echo "$ipmi_bad" | sed 's/^/    /'
@@ -243,6 +247,16 @@ mpshealth() {
                 [ -s "$_NS_DOM0_ROOT/mdstat.out" ] && { echo "  [Dom0 Software RAID (mdstat.out)]:"; cat "$_NS_DOM0_ROOT/mdstat.out" | sed 's/^/    /'; }
                 [ -s "$_NS_DOM0_ROOT/qat-all.txt" ] && { echo "  [Dom0 QAT / SSL Hardware (qat-all.txt)]:"; head -n 15 "$_NS_DOM0_ROOT/qat-all.txt" | sed 's/^/    /'; }
                 [ -s "$_NS_DOM0_ROOT/list_domains.out" ] && { echo "  [Running Xen Domains (list_domains.out)]:"; head -n 20 "$_NS_DOM0_ROOT/list_domains.out" | sed 's/^/    /'; }
+                if [ -s "$_NS_DOM0_ROOT/ipmitool-sensor-list.txt" ]; then
+                    local d0_ipmi
+                    d0_ipmi=$(grep -iE '\|[[:space:]]*(cr|nc|nr|lcr|ucr|lnr|unr|critical|non-recoverable|degraded|fault|failed)[[:space:]]*(\||$)' "$_NS_DOM0_ROOT/ipmitool-sensor-list.txt" 2>/dev/null | head -n 8)
+                    [ -n "$d0_ipmi" ] && { echo "  [Dom0 IPMI Sensor Alerts]:"; echo "$d0_ipmi" | sed 's/^/    /'; } || echo "  [Dom0 IPMI Sensors]: OK."
+                fi
+                if [ -s "$_NS_DOM0_ROOT/ipmitool-sel-elist.txt" ]; then
+                    local d0_sel
+                    d0_sel=$(grep -iE 'fail|fault|ecc|uncorrectable|critical|power supply|redundancy lost|overheat' "$_NS_DOM0_ROOT/ipmitool-sel-elist.txt" 2>/dev/null | tail -n 8)
+                    [ -n "$d0_sel" ] && { echo "  [Dom0 IPMI SEL Events]:"; echo "$d0_sel" | sed 's/^/    /'; }
+                fi
                 if [ -s "$_NS_DOM0_ROOT/xl-dmesg.out" ]; then
                     local xl_err
                     xl_err=$(grep -iE 'error|panic|fault|crash|mce|iommu' "$_NS_DOM0_ROOT/xl-dmesg.out" 2>/dev/null | tail -n 8)
@@ -424,6 +438,17 @@ mpstelem() {
                 ch_hits=$(LC_ALL=C zgrep -HinE "error|fail|success|upload|proxy|ssl|tls|timeout| (407|50[0-9]) " "${ch_files[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | LC_ALL=C cut -c1-350 | tail -n 30)
             fi
             [ -n "$ch_hits" ] && echo "$ch_hits" | sed 's/^/  /' || echo "  -> No callhome log entries matched."
+
+            echo -e "\n\e[1;36m[3. Built-In Console Agent (mastools_*.log* / mastoolsd.log*)]:\e[0m"
+            local mt_files=() mtf
+            while IFS= read -r mtf; do [ -n "$mtf" ] && mt_files+=("$mtf"); done < <(_ns_collect_logs "$mroot/var/log" 2 "mastoolsd.log*" "mastools_reg.py.log*" "mastools_tlmy.py.log*" "mastools_diag*.log*")
+            local mt_hits=""
+            if [ ${#mt_files[@]} -gt 0 ]; then
+                mt_hits=$(LC_ALL=C zgrep -HinE "ERROR|FATAL|FAIL|407|401|403|proxy|ssl|tls|timeout|refused|disconnect|registered|success" "${mt_files[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | LC_ALL=C cut -c1-350 | tail -n 20)
+                [ -n "$mt_hits" ] && echo "$mt_hits" | sed 's/^/  /' || echo "  -> mastools logs present; no errors matched."
+            else
+                echo "  -> No mastools logs found."
+            fi
             echo ""
             return 0
         fi
@@ -443,7 +468,7 @@ mpstelem() {
         fi
 
         local tfiles=() tf
-        while IFS= read -r tf; do [ -n "$tf" ] && tfiles+=("$tf"); done < <(_ns_collect_logs "$logdir" 2 "nstelemetry.log" "console_tlmy_download.py.log" "tlmy_forwarder.py.log" "tlmy_insights_forwarder.py.log" "service_tlmy_diagnostics.py.log")
+        while IFS= read -r tf; do [ -n "$tf" ] && tfiles+=("$tf"); done < <(_ns_collect_logs "$logdir" 2 "nstelemetry.log" "console_tlmy_download.py.log" "tlmy_forwarder.py.log" "tlmy_insights_forwarder.py.log" "service_tlmy_diagnostics.py.log" "onprem_tlmy_diagnostics.py.log")
 
         echo -e "\n\e[1;36m[2. Last Success Events (newest logs)]:\e[0m"
         local succ_hits=""
@@ -461,7 +486,7 @@ mpstelem() {
 
         echo -e "\n\e[1;36m[4. Logstream, ULFD & Core Rotation Logs]:\e[0m"
         local ls_files=() lsf
-        while IFS= read -r lsf; do [ -n "$lsf" ] && ls_files+=("$lsf"); done < <(_ns_collect_logs "$mroot/var/log" 2 "lstream.log" "nsulfd.log" "zipped_*_core_file_rotation.log*")
+        while IFS= read -r lsf; do [ -n "$lsf" ] && ls_files+=("$lsf"); done < <(_ns_collect_logs "$mroot/var/log" 2 "lstream.log*" "nsulfd.log" "zipped_*_core_file_rotation.log*")
         while IFS= read -r lsf; do [ -n "$lsf" ] && ls_files+=("$lsf"); done < <(_ns_collect_logs "$mroot/var/ulflog" 2 "libulfd.log" "loggateway.log")
         local ls_hits=""
         if [ ${#ls_files[@]} -gt 0 ]; then
@@ -527,7 +552,7 @@ mpsdb() {
 
         echo -e "\n\e[1;36m[3. PostgreSQL / PGXL Errors (Connection Slots, Locks, WAL, Replication)]:\e[0m"
         local pg_files=() pf
-        while IFS= read -r pf; do [ -n "$pf" ] && pg_files+=("$pf"); done < <(_ns_collect_logs "$logdir" 2 "postgresql-*.log*" "pgxl_node_client.py.log" "pg_ctl.log" "pgsql_cmd.py.log")
+        while IFS= read -r pf; do [ -n "$pf" ] && pg_files+=("$pf"); done < <(_ns_collect_logs "$logdir" 2 "postgresql-*.log*" "pgxl_node_client*.log*" "pg_ctl.log" "pgsql_cmd.py.log")
         local pg_hits=""
         if [ ${#pg_files[@]} -gt 0 ]; then
             pg_hits=$(LC_ALL=C zgrep -HinE "FATAL|PANIC|ERROR|connection slots|too many clients|deadlock|out of memory|could not extend|replication|corrupt|No space left" "${pg_files[@]}" 2>/dev/null | LC_ALL=C cut -c1-450 | LC_ALL=C grep -viE '\[Debug\]' | LC_ALL=C grep -i -- "${filter:-.}" | LC_ALL=C sed 's|^/[^:]*/||' | LC_ALL=C cut -c1-350 | tail -n 30)
@@ -581,38 +606,21 @@ mpslic() {
             [ -s "$f" ] || continue
             las_csvs=1
             echo "  --- $(basename "$f") ---"
-            awk -F',' '
-                NR==1 {
-                    n = 0
-                    want = ",nsip,ip_address,hostname,nstype,type,plt_bw_total,activation_status,status,failure_reason,token_exp,expiry_date,license_type,"
-                    for (i = 1; i <= NF; i++) {
-                        h = $i; gsub(/\r|"/, "", h)
-                        if (tolower(h) ~ /token$/ && tolower(h) !~ /exp/) continue
-                        if (tolower(h) ~ /signed_token|jwt|blob|cert|password/) continue
-                        if (index(want, "," tolower(h) ",") > 0) { n++; cols[n] = i; hdrs[n] = h }
-                    }
-                    if (n == 0) {
-                        for (i = 1; i <= NF && n < 8; i++) {
-                            h = $i; gsub(/\r|"/, "", h)
-                            if (tolower(h) ~ /signed_token|jwt|blob|cert|password/) continue
-                            n++; cols[n] = i; hdrs[n] = h
-                        }
-                    }
-                    out = ""
-                    for (k = 1; k <= n; k++) out = out (k > 1 ? " | " : "") hdrs[k]
-                    print "    " out
-                    next
-                }
-                NR <= 12 {
-                    out = ""
-                    for (k = 1; k <= n; k++) {
-                        v = $(cols[k]); gsub(/\r|"/, "", v)
-                        if (length(v) > 60) v = substr(v, 1, 57) "..."
-                        out = out (k > 1 ? " | " : "") v
-                    }
-                    print "    " out
-                }
-            ' "$f" 2>/dev/null
+            local csv_want="nsip,ip_address,hostname,nstype,type,plt_bw_total,activation_status,status,failure_reason,token_exp,licenseexpdate,expiry_date,license_type,pem,licensesavailable"
+            local line tag body
+            while IFS='|' read -r tag body; do
+                [ -z "$body" ] && continue
+                # Convert any 10-digit Unix epoch token_exp inline into YYYY-MM-DD
+                if [ "$tag" = "ROW" ]; then
+                    local ep
+                    for ep in $(echo "$body" | grep -oE '(^| \| )1[6-9][0-9]{8}( \| |$)' | grep -oE '[0-9]{10}' | sort -u); do
+                        local hdt
+                        hdt=$(_ns_epoch_to_date "$ep")
+                        body="${body//$ep/$hdt}"
+                    done
+                fi
+                echo "    $body"
+            done < <(_ns_csv_extract "$f" "$csv_want" "$filter" 15 1)
         done
         [ "$las_csvs" -eq 0 ] && echo "  -> No las_license_*.csv dumps found."
 
@@ -793,28 +801,7 @@ mpscve() {
         [ -z "$dev_csv" ] && [ -s "$mroot/var/mps/mpsdb/managed_device.csv" ] && dev_csv="$mroot/var/mps/mpsdb/managed_device.csv"
         if [ -n "$dev_csv" ]; then
             echo "  Polled ADC Builds ($(basename "$dev_csv")):"
-            awk -F',' -v flt="$filter" '
-                NR==1 {
-                    for (i = 1; i <= NF; i++) {
-                        h = $i; gsub(/\r|"/, "", h); lh = tolower(h)
-                        if (lh == "ip_address" || lh == "ip" || lh == "nsip") c_ip = i
-                        else if (lh == "hostname" || lh == "display_name") c_hn = i
-                        else if (lh == "version" || lh == "ver") c_ver = i
-                        else if (lh == "instance_state" || lh == "status") c_st = i
-                    }
-                    printf "    %-16s | %-24s | %-28s | %s\n", "IP_ADDRESS", "HOSTNAME", "VERSION", "STATE"
-                    next
-                }
-                {
-                    if (flt != "" && index(tolower($0), tolower(flt)) == 0) next
-                    ip = (c_ip ? $(c_ip) : "N/A"); gsub(/\r|"/, "", ip)
-                    hn = (c_hn ? $(c_hn) : "N/A"); gsub(/\r|"/, "", hn)
-                    vr = (c_ver ? $(c_ver) : "N/A"); gsub(/\r|"/, "", vr)
-                    st = (c_st ? $(c_st) : "N/A"); gsub(/\r|"/, "", st)
-                    printf "    %-16s | %-24s | %-28s | %s\n", ip, substr(hn, 1, 24), substr(vr, 1, 28), st
-                    if (++shown >= 15) exit
-                }
-            ' "$dev_csv" 2>/dev/null
+            _ns_csv_extract "$dev_csv" "ip_address,ip,nsip,hostname,display_name,version,ver,instance_state,status" "$filter" 15 1 | sed 's/^HDR|/    /; s/^ROW|/    /'
         fi
         local inv_sfiles=() isf
         while IFS= read -r isf; do [ -n "$isf" ] && inv_sfiles+=("$isf"); done < <(_ns_collect_logs "$logdir" 2 "mps_inventory.log")
@@ -944,22 +931,7 @@ nsmatch() {
     local out_file="$out_base/${cnum}_00_cross_bundle_match.txt"
 
     _nsmatch_render() {
-        # Helper: collect active + newest max_rot files per base, ordered oldest->newest so tail shows newest events
-        _nsm_collect_logs() {
-            local ldir="$1" max_r="$2"
-            shift 2
-            local b f seen="|"
-            for b in "$@"; do
-                local batch=()
-                while IFS= read -r f; do [ -n "$f" ] && batch+=("$f"); done < <(_ns_list_rotated_logs "$ldir" "$b" "$max_r")
-                local bi=$(( ${#batch[@]} - 1 ))
-                while [ "$bi" -ge 0 ]; do
-                    f="${batch[$bi]}"
-                    case "$seen" in *"|$f|"*) ;; *) seen="${seen}${f}|"; printf '%s\n' "$f" ;; esac
-                    bi=$((bi - 1))
-                done
-            done
-        }
+
 
         # Pre-classify bundles to detect pairing type (ADC+Console/Agent vs HA Pair vs Same-Node Snapshots)
         local i adc_ips=() adc_builds=() adm_roots=() agt_roots=() adc_roots=() sdx_roots=()
@@ -967,10 +939,11 @@ nsmatch() {
             local t="${btypes[$i]}" p="${bpaths[$i]}"
             local bn
             bn=$(basename "$p")
-            if [ "$t" = "ADC" ] || [ "$t" = "BLX" ]; then
-                adc_roots+=("$p")
+            if [ "$t" = "ADC" ] || [ "$t" = "BLX" ] || [ "$t" = "BACKUP_FULL" ] || [ "$t" = "BACKUP_BASIC" ] || [ "$t" = "NSCONF" ]; then
+                [ "$t" = "ADC" ] || [ "$t" = "BLX" ] && adc_roots+=("$p")
                 local aip="" aver=""
                 local aconf="$p/nsconfig/ns.conf"
+                [ "$t" = "NSCONF" ] && aconf="$p"
                 if [ -r "$aconf" ]; then
                     aip=$(awk '/^set ns config / { for(k=1;k<=NF;k++) if($k=="-IPAddress") { print $(k+1); exit } }' "$aconf" 2>/dev/null)
                     aver=$(head -n 3 "$aconf" 2>/dev/null | grep -iE '^#.*(NS|BLX|NetScaler).*Build' | head -n 1 | tr -d '#\r' | xargs)
@@ -1055,26 +1028,7 @@ nsmatch() {
                         for csvf in "$mr/var/mps/mpsdb/ns.csv" "$mr/var/mps/mpsdb/managed_device.csv"; do
                             if [ -s "$csvf" ]; then
                                 local mline
-                                mline=$(awk -F',' -v ip="$aip" '
-                                    NR==1 {
-                                        for (i = 1; i <= NF; i++) {
-                                            h = $i; gsub(/\r|"/, "", h); lh = tolower(h)
-                                            if (lh == "ip_address" || lh == "ip" || lh == "nsip") c_ip = i
-                                            else if (lh == "hostname" || lh == "display_name") c_hn = i
-                                            else if (lh == "version" || lh == "ver") c_ver = i
-                                            else if (lh == "instance_state" || lh == "status") c_st = i
-                                        }
-                                        next
-                                    }
-                                    index($0, ip) > 0 {
-                                        v_ip = (c_ip ? $(c_ip) : ip); gsub(/\r|"/, "", v_ip)
-                                        v_hn = (c_hn ? $(c_hn) : "N/A"); gsub(/\r|"/, "", v_hn)
-                                        v_vr = (c_ver ? $(c_ver) : "N/A"); gsub(/\r|"/, "", v_vr)
-                                        v_st = (c_st ? $(c_st) : "N/A"); gsub(/\r|"/, "", v_st)
-                                        printf "IP=%s | Host=%s | Build=%s | State=%s\n", v_ip, v_hn, v_vr, v_st
-                                        if (++n >= 2) exit
-                                    }
-                                ' "$csvf" 2>/dev/null)
+                                mline=$(_ns_csv_extract "$csvf" "ip_address,ip,nsip,hostname,display_name,version,ver,instance_state,status" "$aip" 2 0 | sed 's/^ROW|//')
                                 if [ -n "$mline" ]; then
                                     found_csv=1
                                     echo "  [ADM Polled]  ($(basename "$mr")/$(basename "$csvf")):"
@@ -1139,11 +1093,11 @@ nsmatch() {
                 bn=$(basename "$ap")
                 _ns_spin_start "nsmatch: scanning ADC $bn (nitro.log* & admautoreg.log*)"
                 local nitro_files=() adc_err_files=() f
-                while IFS= read -r f; do [ -n "$f" ] && nitro_files+=("$f"); done < <(_nsm_collect_logs "$ap/var/log" 3 "nitro.log")
+                while IFS= read -r f; do [ -n "$f" ] && nitro_files+=("$f"); done < <(_ns_collect_logs "$ap/var/log" 3 "nitro.log")
                 if [ -n "$filter" ]; then
-                    while IFS= read -r f; do [ -n "$f" ] && adc_err_files+=("$f"); done < <(_nsm_collect_logs "$ap/var/log" 3 "nitro.log" "admautoreg.log" "ns.log")
+                    while IFS= read -r f; do [ -n "$f" ] && adc_err_files+=("$f"); done < <(_ns_collect_logs "$ap/var/log" 3 "nitro.log" "admautoreg.log" "ns.log")
                 else
-                    while IFS= read -r f; do [ -n "$f" ] && adc_err_files+=("$f"); done < <(_nsm_collect_logs "$ap/var/log" 3 "nitro.log" "admautoreg.log")
+                    while IFS= read -r f; do [ -n "$f" ] && adc_err_files+=("$f"); done < <(_ns_collect_logs "$ap/var/log" 3 "nitro.log" "admautoreg.log")
                 fi
 
                 # 1-line Console/API Poll Summary per ADC (from newest nitro.log* chronological stream)
@@ -1218,9 +1172,9 @@ nsmatch() {
                 _ns_spin_start "nsmatch: scanning MPS $(basename "$mp") logs"
                 local mfiles=() mf
                 if [ -n "$corr_pat" ]; then
-                    while IFS= read -r mf; do [ -n "$mf" ] && mfiles+=("$mf"); done < <(_nsm_collect_logs "$mp/var/mps/log" 3 "mps_inventory.log" "mps_event.log" "mps_cloudagent.log" "mps_service.log" "cve_version_check.log" "nstelemetry.log")
+                    while IFS= read -r mf; do [ -n "$mf" ] && mfiles+=("$mf"); done < <(_ns_collect_logs "$mp/var/mps/log" 3 "mps_inventory.log" "mps_event.log" "mps_cloudagent.log" "mps_service.log" "cve_version_check.log*" "nstelemetry.log")
                 else
-                    while IFS= read -r mf; do [ -n "$mf" ] && mfiles+=("$mf"); done < <(_nsm_collect_logs "$mp/var/mps/log" 3 "mps_inventory.log" "mps_cloudagent.log" "cve_version_check.log")
+                    while IFS= read -r mf; do [ -n "$mf" ] && mfiles+=("$mf"); done < <(_ns_collect_logs "$mp/var/mps/log" 3 "mps_inventory.log" "mps_cloudagent.log" "cve_version_check.log*")
                 fi
 
                 local mhits=""
@@ -1242,7 +1196,7 @@ nsmatch() {
             [ "$mps_any" -eq 0 ] && echo "    -> No matching Console/Agent log entries."
         fi
         echo ""
-        unset -f _nsm_collect_logs
+        
     }
 
     if [ "$save_mode" -eq 1 ]; then
