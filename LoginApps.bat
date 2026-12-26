@@ -30,13 +30,13 @@ if %errorlevel% equ 0 (
     timeout /t 10 /nobreak >nul
 )
 
-:: MobaXterm (Native tray launch -- keeps start so -hideterm flag works; I/O muted)
-tasklist | findstr /i "MobaXterm" >nul
+:: MobaXterm (Detached via Explorer -- swept down cleanly by Show Desktop below)
+tasklist /fi "imagename eq MobaXterm.exe" | find /i "MobaXterm.exe" >nul
 if %errorlevel% equ 0 (
     echo %date% %time% - MobaXterm is already running. Skipping... >> "%LOGFILE%"
 ) else (
-    echo %date% %time% - Launching MobaXterm to tray... >> "%LOGFILE%"
-    start "" "C:\Program Files (x86)\Mobatek\MobaXterm\MobaXterm.exe" -hideterm >nul 2>&1 <nul
+    echo %date% %time% - Launching MobaXterm... >> "%LOGFILE%"
+    explorer.exe "C:\Program Files (x86)\Mobatek\MobaXterm\MobaXterm.exe"
     timeout /t 6 /nobreak >nul
 )
 
