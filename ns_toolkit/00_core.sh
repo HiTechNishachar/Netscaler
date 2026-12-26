@@ -18,20 +18,20 @@ _ns_spin_start() {
     [ "${_NS_SPIN_LOCK:-0}" = "1" ] && return 0
     _ns_spin_stop
     [ -t 0 ] && [ -c /dev/tty ] && [ "${_NS_REC_ACTIVE:-0}" != "1" ] || return 0
-    local parent_pid="$$"
+    local parent_pid="${BASHPID:-$$}"
+    local cols
+    cols=$(tput cols </dev/tty 2>/dev/null || echo "${COLUMNS:-80}")
+    [ -z "$cols" ] || [ "$cols" -lt 40 ] && cols=80
+    local max_m=$((cols - 18))
+    [ "$max_m" -lt 20 ] && max_m=20
+    local dmsg="$msg"
+    if [ "${#dmsg}" -gt "$max_m" ]; then
+        dmsg="${dmsg:0:$((max_m - 2))}.."
+    fi
     _NS_SPIN_PID=$(
         (
             local spin='|/-\' i=0 t0=$SECONDS
             while kill -0 "$parent_pid" 2>/dev/null; do
-                local cols
-                cols=$(tput cols </dev/tty 2>/dev/null || echo "${COLUMNS:-80}")
-                [ -z "$cols" ] || [ "$cols" -lt 40 ] && cols=80
-                local max_m=$((cols - 18))
-                [ "$max_m" -lt 20 ] && max_m=20
-                local dmsg="$msg"
-                if [ "${#dmsg}" -gt "$max_m" ]; then
-                    dmsg="${dmsg:0:$((max_m - 2))}.."
-                fi
                 local ch="${spin:$((i % 4)):1}"
                 local el=$((SECONDS - t0))
                 printf '\r\033[K\033[36m  [%s]\033[0m %s (%ds)...' "$ch" "$dmsg" "$el" >/dev/tty 2>/dev/null || exit 0
@@ -100,6 +100,113 @@ _ns_strip_ansi() {
     esc=$(printf '\033')
     bel=$(printf '\007')
     LC_ALL=C sed -e "s/${esc}\[[0-9;?]*[a-zA-Z]//g" -e "s/${esc}\][^${bel}]*${bel}//g" | tr -d '\r'
+}
+
+# Portable file mtime formatter (clean on both FreeBSD/macOS and Linux/WSL)
+_ns_file_mtime() {
+    local f="$1"
+    [ -e "$f" ] || { echo "Unknown time"; return 1; }
+    case "$(uname -s 2>/dev/null)" in
+        FreeBSD|Darwin|OpenBSD|NetBSD)
+            stat -f '%Sm' -t '%Y-%m-%d %H:%M' "$f" 2>/dev/null || echo "Unknown time"
+            ;;
+        *)
+            stat -c '%y' "$f" 2>/dev/null | cut -c1-16 || echo "Unknown time"
+            ;;
+    esac
+}
+
+# Portable Unix epoch -> YYYY-MM-DD formatter (FreeBSD date -r / GNU date -d)
+_ns_epoch_to_date() {
+    local ep="$1"
+    [[ "$ep" =~ ^[0-9]{9,11}$ ]] || { echo "$ep"; return 0; }
+    local dt=""
+    case "$(uname -s 2>/dev/null)" in
+        FreeBSD|Darwin|OpenBSD|NetBSD)
+            dt=$(date -r "$ep" '+%Y-%m-%d' 2>/dev/null)
+            ;;
+        *)
+            dt=$(date -d "@$ep" '+%Y-%m-%d' 2>/dev/null)
+            ;;
+    esac
+    if [ -n "$dt" ]; then
+        local now_ep
+        now_ep=$(date +%s 2>/dev/null || echo 0)
+        if [ "$now_ep" -gt 0 ] && [ "$ep" -lt "$now_ep" ]; then
+            echo "${dt} [EXPIRED]"
+        else
+            echo "$dt"
+        fi
+    else
+        echo "$ep"
+    fi
+}
+
+# Quote-aware CSV column extractor (handles quoted commas like "CNS_A,CNS_B" without column shift)
+# Usage: _ns_csv_extract <csv_file> <comma_want_list> [filter_substr] [max_rows] [header_flag:1|0]
+_ns_csv_extract() {
+    local f="$1" want="$2" flt="${3:-}" maxr="${4:-15}" show_hdr="${5:-1}"
+    [ -s "$f" ] || return 1
+    awk -v want=",$want," -v flt="$flt" -v maxr="$maxr" -v show_hdr="$show_hdr" '
+        function parse_csv(line, out,    n, i, len, ch, inq, fld) {
+            n = 0; inq = 0; fld = ""; len = length(line)
+            for (i = 1; i <= len; i++) {
+                ch = substr(line, i, 1)
+                if (ch == "\"") {
+                    if (inq && i < len && substr(line, i + 1, 1) == "\"") {
+                        fld = fld "\""
+                        i++
+                    } else {
+                        inq = !inq
+                    }
+                } else if (ch == "," && !inq) {
+                    n++; out[n] = fld; fld = ""
+                } else {
+                    fld = fld ch
+                }
+            }
+            n++; out[n] = fld
+            return n
+        }
+        NR == 1 {
+            gsub(/\r/, "")
+            nf = parse_csv($0, h)
+            nc = 0
+            for (i = 1; i <= nf; i++) {
+                lh = tolower(h[i])
+                if (lh ~ /signed_token|jwt|blob|cert|password/) continue
+                if (index(tolower(want), "," lh ",") > 0) {
+                    nc++; cols[nc] = i; hdrs[nc] = h[i]
+                }
+            }
+            if (nc == 0) {
+                for (i = 1; i <= nf && nc < 8; i++) {
+                    lh = tolower(h[i])
+                    if (lh ~ /signed_token|jwt|blob|cert|password/) continue
+                    nc++; cols[nc] = i; hdrs[nc] = h[i]
+                }
+            }
+            if (show_hdr == 1 && nc > 0) {
+                out = ""
+                for (k = 1; k <= nc; k++) out = out (k > 1 ? " | " : "") hdrs[k]
+                print "HDR|" out
+            }
+            next
+        }
+        {
+            gsub(/\r/, "")
+            if (flt != "" && index(tolower($0), tolower(flt)) == 0) next
+            nf = parse_csv($0, row)
+            out = ""
+            for (k = 1; k <= nc; k++) {
+                v = (cols[k] <= nf) ? row[cols[k]] : ""
+                if (length(v) > 64) v = substr(v, 1, 61) "..."
+                out = out (k > 1 ? " | " : "") v
+            }
+            print "ROW|" out
+            if (++shown >= maxr) exit
+        }
+    ' "$f" 2>/dev/null
 }
 
 # --------------------------------------------------------------------
@@ -254,20 +361,46 @@ _nspage() {
 }
 
 # --------------------------------------------------------------------
-# 3. 5-WAY BUNDLE AUTO-DETECTION ENGINE (SDX -> AGENT -> ADM -> BLX -> ADC)
+# 3. 8-WAY AUTO-DETECTION (SDX -> AGENT -> ADM -> BLX -> BACKUP -> ADC -> NSCONF)
 # --------------------------------------------------------------------
 _ns_has_glob() {
     compgen -G "$1" >/dev/null 2>&1
 }
 
+# Helper: check if a standalone file looks like a NetScaler ns.conf
+_ns_is_nsconf_file() {
+    local f="$1"
+    [ -f "$f" ] && [ -r "$f" ] || return 1
+    case "${f##*/}" in
+        ns.conf|ns.conf.*|*.conf) ;;
+        *) return 1 ;;
+    esac
+    head -n 15 "$f" 2>/dev/null | grep -qiE '^#.*(NS|BLX|NetScaler).*Build|^set ns config |^add (lb|cs|vpn|gslb) vserver |^add server '
+}
+
 _ns_detect_type() {
     local d="$1"
+    if [ -f "$d" ]; then
+        _ns_is_nsconf_file "$d" && echo "NSCONF" || echo ""
+        return 0
+    fi
     [ -d "$d" ] || { echo ""; return 0; }
 
-    # 1. SDX (Checked FIRST so SVM/Dom0 never misclassify as ADM, BLX, or ADC)
-    if _ns_has_glob "$d/bug-report-*" || _ns_has_glob "$d/SDX/Management_Service_*" || [ -f "$d/var/mps/log/initsvm.log" ] || [ -f "$d/var/mps/log/installsvm.log" ] || [ -f "$d/var/mps/mpsdb/xen.csv" ] || [ -f "$d/etc/sdx-inventory" ] || [ -f "$d/etc/xensource-inventory" ]; then
-        echo "SDX"
-        return 0
+    local dbase="${d##*/}"
+
+    # 1. SDX (Checked FIRST; NEVER classify a numeric case root as SDX just because a standalone bug-report-* sits inside it!)
+    local is_case_num=0
+    [[ "$dbase" =~ ^[0-9]{6,12}$ ]] && is_case_num=1
+    if [ "$is_case_num" -eq 0 ]; then
+        if _ns_has_glob "$d/SDX/Management_Service_*" || [ -f "$d/var/mps/log/initsvm.log" ] || [ -f "$d/var/mps/log/installsvm.log" ] || [ -f "$d/var/mps/mpsdb/xen.csv" ] || [ -f "$d/etc/sdx-inventory" ] || [ -f "$d/etc/xensource-inventory" ]; then
+            echo "SDX"
+            return 0
+        fi
+        # Only treat parent containing bug-report-* as SDX if it does NOT contain non-SDX sibling bundles (e.g., collector_P_*, *.mps)
+        if _ns_has_glob "$d/bug-report-*" && ! _ns_has_glob "$d/collector_*" && ! _ns_has_glob "$d/*.mps" && ! _ns_has_glob "$d/NetScaler_*"; then
+            echo "SDX"
+            return 0
+        fi
     fi
 
     # 2. Console Agent (ADM_AGENT) -- checked BEFORE Console (both share mps/version.conf)
@@ -298,7 +431,17 @@ _ns_detect_type() {
         return 0
     fi
 
-    # 5. ADC (VPX / VPX-on-SDX / MPX)
+    # 5. NetScaler Backups (Checked BEFORE ADC because backups also contain nsconfig/ns.conf & var/nslog/asl)
+    if [ -f "$d/nsbackup.txt" ] && [ -f "$d/nsconfig/ns.conf" ]; then
+        if [ -d "$d/nsconfig/ssl" ] || [ -d "$d/nsconfig/license" ] || grep -qE '^[^,]+,[[:space:]]*[23][[:space:]]*,' "$d/nsbackup.txt" 2>/dev/null; then
+            echo "BACKUP_FULL"
+        else
+            echo "BACKUP_BASIC"
+        fi
+        return 0
+    fi
+
+    # 6. ADC (VPX / VPX-on-SDX / MPX techsupport bundle)
     if [ -f "$d/nsconfig/ns.conf" ] || [ -d "$d/var/nslog" ]; then
         echo "ADC"
         return 0
@@ -308,7 +451,8 @@ _ns_detect_type() {
     return 0
 }
 
-# Discover bundles cleanly 1-2 levels under a directory (used by _ns_ctx, nsdeep, nsmatch)
+# Discover bundles (and standalone ns.conf files) cleanly 1-2 levels under a directory
+# Skips Old/archive/backup_old folders by default so stale bundles aren't silently swept
 # Output format per line: "<TYPE>|<ABS_PATH>"
 _ns_discover_bundles() {
     local base="${1:-$PWD}"
@@ -320,12 +464,12 @@ _ns_discover_bundles() {
         [ -z "$sub" ] && continue
         local bname="${sub##*/}"
         case "$bname" in
-            *_triage|triage_output|bigfoot_analysis|conFetch|offline_analysis|*.provisioning|*.stylebooks|var|etc|shell|nsconfig|flash|netscaler|mps|mpsconfig|nodes|root|usr|boot|dev|opt|proc|run|sys)
+            *_triage|triage_output|bigfoot_analysis|conFetch|offline_analysis|*.provisioning|*.stylebooks|var|etc|shell|nsconfig|flash|netscaler|mps|mpsconfig|nodes|root|usr|boot|dev|opt|proc|run|sys|Old|old|OLD|archive|Archive|ARCHIVE|backup_old|old_bundles)
                 continue
                 ;;
         esac
         case "$sub" in
-            *"_triage/"*|*"/triage_output/"*|*"/bigfoot_analysis/"*|*"/conFetch/"*|*"/offline_analysis/"*)
+            *"_triage/"*|*"/triage_output/"*|*"/bigfoot_analysis/"*|*"/conFetch/"*|*"/offline_analysis/"*|*"/Old/"*|*"/old/"*|*"/OLD/"*|*"/archive/"*|*"/Archive/"*)
                 continue
                 ;;
         esac
@@ -349,6 +493,15 @@ _ns_discover_bundles() {
             printf '%s|%s\n' "$t" "$d"
         fi
     done
+
+    # Also detect standalone ns.conf / *.conf files sitting directly in $base (depth 1)
+    local cf
+    while IFS= read -r cf; do
+        [ -z "$cf" ] && continue
+        if _ns_is_nsconf_file "$cf"; then
+            printf 'NSCONF|%s\n' "$cf"
+        fi
+    done < <(find "$base" -maxdepth 1 -type f \( -name "ns.conf" -o -name "ns.conf.*" -o -name "*.conf" \) 2>/dev/null | sort)
 }
 
 # Populate auxiliary pointers (SDX SVM/Dom0, Console 3-sibling links, ns.conf, showcmds, case triage dir)
@@ -360,13 +513,25 @@ _ns_populate_ctx_details() {
     _NS_PROV_ROOT=""
     _NS_SB_ROOT=""
 
+    if [ "$_NS_TYPE" = "NSCONF" ]; then
+        if [ -f "$_NS_ROOT" ]; then
+            _NS_CONF="$_NS_ROOT"
+        else
+            _NS_CONF=$(find "$_NS_ROOT" -maxdepth 1 -type f \( -name "ns.conf" -o -name "*.conf" \) 2>/dev/null | sort | head -n 1)
+        fi
+        _ns_case_triage_dir >/dev/null 2>&1
+        return 0
+    fi
+
     if [ "$_NS_TYPE" = "SDX" ]; then
         local p1 p2
         p1=$(dirname "$_NS_ROOT")
         p2=$(dirname "$p1")
-        if [ "$p1" != "/" ] && [ "$(_ns_detect_type "$p1")" = "SDX" ]; then
+        local p1b="${p1##*/}" p2b="${p2##*/}"
+        # Promote upward ONLY into a genuine SDX wrapper (never into a numeric case root or multi-bundle folder)
+        if [ "$p1" != "/" ] && ! [[ "$p1b" =~ ^[0-9]{6,12}$ ]] && [ "$(_ns_detect_type "$p1")" = "SDX" ]; then
             _NS_ROOT="$p1"
-        elif [ "$p2" != "/" ] && [ "$(_ns_detect_type "$p2")" = "SDX" ]; then
+        elif [ "$p2" != "/" ] && ! [[ "$p2b" =~ ^[0-9]{6,12}$ ]] && [ "$(_ns_detect_type "$p2")" = "SDX" ]; then
             _NS_ROOT="$p2"
         fi
 
@@ -388,9 +553,15 @@ _ns_populate_ctx_details() {
         esac
     fi
 
-    if [ "$_NS_TYPE" = "ADC" ] || [ "$_NS_TYPE" = "BLX" ]; then
-        _NS_CONF=$(find "$_NS_ROOT" -maxdepth 3 -type f -path "*/nsconfig/ns.conf" 2>/dev/null | head -n 1)
-        _NS_SHOWCMDS=$(find "$_NS_ROOT" -maxdepth 3 -type f \( -name "showcmds.txt" -o -name "nsout" \) 2>/dev/null | head -n 1)
+    if [ "$_NS_TYPE" = "ADC" ] || [ "$_NS_TYPE" = "BLX" ] || [ "$_NS_TYPE" = "BACKUP_FULL" ] || [ "$_NS_TYPE" = "BACKUP_BASIC" ]; then
+        if [ -f "$_NS_ROOT/nsconfig/ns.conf" ]; then
+            _NS_CONF="$_NS_ROOT/nsconfig/ns.conf"
+        else
+            _NS_CONF=$(find "$_NS_ROOT" -maxdepth 3 -type f -path "*/nsconfig/ns.conf" 2>/dev/null | head -n 1)
+        fi
+        if [ "$_NS_TYPE" = "ADC" ] || [ "$_NS_TYPE" = "BLX" ]; then
+            _NS_SHOWCMDS=$(find "$_NS_ROOT" -maxdepth 3 -type f \( -name "showcmds.txt" -o -name "nsout" \) 2>/dev/null | head -n 1)
+        fi
     fi
 
     _ns_case_triage_dir >/dev/null 2>&1
@@ -399,10 +570,18 @@ _ns_populate_ctx_details() {
 _ns_ctx() {
     local force="${1:-0}"
 
-    if [ "$force" != "1" ] && [ -n "$_NS_ROOT" ] && [ -d "$_NS_ROOT" ]; then
-        case "$PWD/" in
-            "$_NS_ROOT/"*) return 0 ;;
-        esac
+    if [ "$force" != "1" ] && [ -n "$_NS_ROOT" ] && [ -e "$_NS_ROOT" ]; then
+        if [ -f "$_NS_ROOT" ]; then
+            local fdir
+            fdir=$(dirname "$_NS_ROOT")
+            case "$PWD/" in
+                "$fdir/"*) return 0 ;;
+            esac
+        else
+            case "$PWD/" in
+                "$_NS_ROOT/"*) return 0 ;;
+            esac
+        fi
     fi
 
     _NS_ROOT=""
@@ -432,9 +611,9 @@ _ns_ctx() {
         dir=$(dirname "$dir")
     done
 
-    # 2. Downward peek (if sitting in case root or Console wrapper dir)
+    # 2. Downward peek (if sitting in case root, backup wrapper, Console wrapper, or standalone ns.conf dir)
     if [ -z "$_NS_ROOT" ]; then
-        _ns_tty "\e[90m[*] Scanning for extracted bundles in $PWD...\e[0m"
+        _ns_tty "\e[90m[*] Scanning for extracted bundles / backups / ns.conf in $PWD...\e[0m"
         local candidates=()
         local ctypes=()
         local ctype cpath
@@ -447,10 +626,10 @@ _ns_ctx() {
         if [ ${#candidates[@]} -eq 1 ]; then
             _NS_ROOT="${candidates[0]}"
             _NS_TYPE="${ctypes[0]}"
-            _ns_tty "\e[36m[*] Auto-detected bundle: $(basename "$_NS_ROOT") [$_NS_TYPE]\e[0m"
-            cd "$_NS_ROOT" 2>/dev/null || true
+            _ns_tty "\e[36m[*] Auto-detected target: $(basename "$_NS_ROOT") [$_NS_TYPE]\e[0m"
+            [ -d "$_NS_ROOT" ] && cd "$_NS_ROOT" 2>/dev/null || true
         elif [ ${#candidates[@]} -gt 1 ]; then
-            _ns_tty "\n\e[1;33m[!] Not inside a bundle. Found ${#candidates[@]} bundles here:\e[0m"
+            _ns_tty "\n\e[1;33m[!] Not inside a bundle. Found ${#candidates[@]} targets here:\e[0m"
             local idx
             for idx in "${!candidates[@]}"; do
                 local rel="${candidates[$idx]#$PWD/}"
@@ -458,12 +637,12 @@ _ns_ctx() {
             done
             local pick=""
             if [ -t 0 ] && [ -r /dev/tty ]; then
-                read -r -p "Select bundle number to enter & run (or 'q' to cancel): " pick </dev/tty 2>/dev/null || pick=""
+                read -r -p "Select target number to enter & run (or 'q' to cancel): " pick </dev/tty 2>/dev/null || pick=""
             fi
             if [[ "$pick" =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le "${#candidates[@]}" ]; then
                 _NS_ROOT="${candidates[$((pick - 1))]}"
                 _NS_TYPE="${ctypes[$((pick - 1))]}"
-                cd "$_NS_ROOT" 2>/dev/null || true
+                [ -d "$_NS_ROOT" ] && cd "$_NS_ROOT" 2>/dev/null || true
             else
                 _ns_tty "Cancelled."
                 return 1
@@ -472,11 +651,11 @@ _ns_ctx() {
             local archives
             archives=$(find "$PWD" -maxdepth 1 -type f \( -iname "*.tgz" -o -iname "*.tar.gz" -o -iname "*.tar.bz2" -o -iname "*.zip" -o -iname "*.tar" \) 2>/dev/null)
             if [ -n "$archives" ]; then
-                _ns_tty "\e[33m[!] No extracted bundle found here, but unextracted archive(s) exist:\e[0m"
+                _ns_tty "\e[33m[!] No extracted bundle/backup found here, but unextracted archive(s) exist:\e[0m"
                 _ns_tty "$(echo "$archives" | sed 's/^/  - /')"
                 _ns_tty "    Extract one first (e.g., tar -xzvf <file>)"
             else
-                _ns_tty "\e[31m[!] No NetScaler bundle detected in or above: $PWD\e[0m"
+                _ns_tty "\e[31m[!] No NetScaler bundle, backup, or ns.conf detected in or above: $PWD\e[0m"
             fi
             return 1
         fi
@@ -522,13 +701,26 @@ _ns_case_triage_dir() {
         fi
     fi
 
-    # 2. Determine normalized role prefix (P-, S-, BLX-, SDX-, Console-, Agent-)
+    # Handle wrapper parent name when backup extracts into generic 'backup/' folder
+    local label_src="$bname"
+    if [ "$bname" = "backup" ] && { [ "$btype" = "BACKUP_FULL" ] || [ "$btype" = "BACKUP_BASIC" ]; }; then
+        local par_b
+        par_b=$(basename "$(dirname "$root")")
+        if [ -n "$par_b" ] && [ "$par_b" != "/" ] && ! [[ "$par_b" =~ ^[0-9]{6,12}$ ]]; then
+            label_src="$par_b"
+        fi
+    fi
+
+    # 2. Determine normalized role prefix (P-, S-, BLX-, SDX-, Console-, Agent-, BackupFull-, BackupBasic-, Conf-)
     local role="ADC"
     case "$btype" in
-        SDX)       role="SDX" ;;
-        ADM_AGENT) role="Agent" ;;
-        ADM)       role="Console" ;;
-        BLX)       role="BLX" ;;
+        SDX)          role="SDX" ;;
+        ADM_AGENT)    role="Agent" ;;
+        ADM)          role="Console" ;;
+        BLX)          role="BLX" ;;
+        BACKUP_FULL)  role="BackupFull" ;;
+        BACKUP_BASIC) role="BackupBasic" ;;
+        NSCONF)       role="Conf" ;;
         ADC)
             case "$bname" in
                 *_P_*|collector_P_*) role="P" ;;
@@ -547,21 +739,30 @@ _ns_case_triage_dir() {
         *) role="Node" ;;
     esac
 
-    # 3. Extract IP & DateTime token cleanly from bundle folder name
-    local ip_tok="" dt_tok=""
-    ip_tok=$(echo "$bname" | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n 1)
+    # 3. Extract IP & DateTime token cleanly from bundle/file name (+ preserve distinct trailing suffix to avoid collisions)
+    local ip_tok="" dt_tok="" tail_sfx=""
+    ip_tok=$(echo "$label_src" | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n 1)
     if [ -z "$ip_tok" ] && [ -n "$_NS_CONF" ] && [ -r "$_NS_CONF" ]; then
         ip_tok=$(awk '/^set ns config / { for(i=1;i<=NF;i++) if($i=="-IPAddress") { print $(i+1); exit } }' "$_NS_CONF" 2>/dev/null)
     fi
     [ -z "$ip_tok" ] && ip_tok="noIP"
 
-    dt_tok=$(echo "$bname" | grep -oE '[0-9]{1,2}[A-Za-z]{3}[0-9]{4}(_[0-9]{2}_[0-9]{2}(_[0-9]{2})?)?' | head -n 1)
+    dt_tok=$(echo "$label_src" | grep -oE '[0-9]{1,2}[A-Za-z]{3}[0-9]{4}(_[0-9]{2}_[0-9]{2}(_[0-9]{2})?)?' | head -n 1)
     if [ -z "$dt_tok" ]; then
-        dt_tok=$(echo "$bname" | grep -oE '[0-9]{8}(_?[0-9]{4,6})?' | head -n 1)
+        dt_tok=$(echo "$label_src" | grep -oE '[0-9]{8}(_?[0-9]{4,6})?' | head -n 1)
     fi
-    [ -z "$dt_tok" ] && dt_tok=$(echo "$bname" | sed 's/[^A-Za-z0-9._-]/_/g' | cut -c1-24)
+    if [ -n "$dt_tok" ]; then
+        local after_dt="${label_src#*"$dt_tok"}"
+        after_dt="${after_dt%.mps}"
+        after_dt="${after_dt%.conf}"
+        if [[ "$after_dt" =~ ^[_-][A-Za-z0-9._-]+$ ]]; then
+            tail_sfx=$(echo "$after_dt" | sed 's/[^A-Za-z0-9._-]/_/g' | cut -c1-16)
+        fi
+    else
+        dt_tok=$(echo "${label_src%.conf}" | sed 's/[^A-Za-z0-9._-]/_/g' | cut -c1-24)
+    fi
 
-    local node_tag="${role}-${ip_tok}-${dt_tok}"
+    local node_tag="${role}-${ip_tok}-${dt_tok}${tail_sfx}"
     node_tag=$(echo "$node_tag" | sed 's/[^A-Za-z0-9._-]/_/g')
 
     _NS_CASE_DIR="$case_dir"
@@ -576,9 +777,11 @@ _ns_case_triage_dir() {
 
     if [ "$do_mkdir" -eq 1 ]; then
         if ! mkdir -p "$_NS_NODE_DIR" 2>/dev/null; then
-            _NS_TRIAGE_BASE="$root/triage_output"
+            local fb_base="$root"
+            [ -f "$fb_base" ] && fb_base=$(dirname "$fb_base")
+            _NS_TRIAGE_BASE="$fb_base/triage_output"
             _NS_NODE_DIR="$_NS_TRIAGE_BASE"
-            mkdir -p "$_NS_NODE_DIR" 2>/dev/null || _NS_NODE_DIR="$root"
+            mkdir -p "$_NS_NODE_DIR" 2>/dev/null || _NS_NODE_DIR="$fb_base"
         fi
     fi
 
@@ -639,7 +842,7 @@ nsroot() {
             ;;
     esac
     _ns_ctx || return 1
-    cd "$_NS_ROOT" && pwd
+    if [ -f "$_NS_ROOT" ]; then cd "$(dirname "$_NS_ROOT")" && pwd; else cd "$_NS_ROOT" && pwd; fi
 }
 
 # --------------------------------------------------------------------
@@ -658,12 +861,20 @@ _ns_get_tz() {
 
     local tz_str="" tz_src=""
 
-    # Tier 1: shell/date.out
+    # Standalone ns.conf file shortcut
+    if [ -f "$search_root" ]; then
+        local lm
+        lm=$(head -n 5 "$search_root" 2>/dev/null | grep -i "Last modified" | head -n 1 | sed -E 's/^#[[:space:]]*Last modified[^,]*,[[:space:]]*//' | tr -d '\r' | xargs)
+        if [ -n "$lm" ]; then echo "$lm [ns.conf Last modified]"; else echo "$(_ns_file_mtime "$search_root") [file mtime]"; fi
+        return 0
+    fi
+
+    # Tier 1: shell/date.out or Dom0 curtime.out
     local date_f
-    date_f=$(find "$search_root" -maxdepth 3 -type f -name "date.out" 2>/dev/null | head -n 1)
+    date_f=$(find "$search_root" -maxdepth 3 -type f \( -name "date.out" -o -name "curtime.out" \) 2>/dev/null | head -n 1)
     if [ -n "$date_f" ] && [ -s "$date_f" ]; then
         tz_str=$(head -n 1 "$date_f" 2>/dev/null | tr -d '\r' | xargs)
-        tz_src="shell/date.out"
+        tz_src="$(basename "$date_f")"
     fi
 
     # Tier 2: showtech_info.out or showcmds.txt
@@ -776,23 +987,39 @@ _ns_list_rotated_logs() {
     done
 }
 
-# Glob-aware newest-first log walker for dated/numbered logs (e.g., postgresql-*.log*, cve_upgrade.log*, ProdlicSDK*.log*)
+# Glob-aware newest-first log walker for dated/numbered logs (e.g., postgresql-*.log*, cve_upgrade.log*, ProdlicSDK*.log*, lstream.log*)
+# Emits exact active *.log files FIRST (so active cve_upgrade.log is never pushed out by dated archives), then reverse-sorted rotated/dated files.
 _ns_list_dated_logs() {
     local dir="$1"
     local glob_pat="$2"
     local max_files="${3:-6}"
     [ -d "$dir" ] || return 0
 
-    local f cnt=0
+    local all_f=() active_f=() rotated_f=() f
     while IFS= read -r f; do
         [ -z "$f" ] && continue
         case "$f" in
             *.gz) [ -f "${f%.gz}" ] && continue ;;
         esac
+        all_f+=("$f")
+    done < <(find "$dir" -maxdepth 1 -type f -name "$glob_pat" 2>/dev/null | sort -r)
+
+    for f in "${all_f[@]}"; do
+        local bn="${f##*/}"
+        if [[ "$bn" =~ \.log$ ]] && ! [[ "$bn" =~ [0-9]{4}-[0-9]{2}-[0-9]{2} ]]; then
+            active_f+=("$f")
+        else
+            rotated_f+=("$f")
+        fi
+    done
+
+    local cnt=0
+    for f in "${active_f[@]}" "${rotated_f[@]}"; do
+        [ -z "$f" ] && continue
         printf '%s\n' "$f"
         cnt=$((cnt + 1))
         [ "$cnt" -ge "$max_files" ] && break
-    done < <(find "$dir" -maxdepth 1 -type f -name "$glob_pat" 2>/dev/null | sort -r)
+    done
 }
 
 # --------------------------------------------------------------------
@@ -830,7 +1057,7 @@ _ns_smart_dedup() {
     local max_out="${2:-1000}"
 
     LC_ALL=C awk -v max_raw="$max_raw" -v max_out="$max_out" -v max_line_len="600" '
-    function extract_ts(s) {
+    function extract_ts(s,   t) {
         if (match(s, /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {
             return substr(s, RSTART, RLENGTH)
         }
