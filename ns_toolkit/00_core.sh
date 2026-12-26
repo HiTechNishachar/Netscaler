@@ -58,6 +58,10 @@ _ns_top_disk_usage() {
     local lim="${2:-15}"
     local indent="${3:-    }"
     [ -s "$du_f" ] || return 1
+    if grep -qiE "db_table_size.*not found|not found|No such file or directory" "$du_f" 2>/dev/null && ! grep -qiE "Total DB Size| size:[[:space:]]*[0-9]+|^[[:space:]]*[0-9]+(\.[0-9]+)?[GTMKgtmk][[:space:]]+" "$du_f" 2>/dev/null; then
+        printf "%s-> N/A (not collected on this appliance type: %s)\n" "$indent" "$(head -n 1 "$du_f" 2>/dev/null | tr -d '\r' | cut -c1-80)"
+        return 0
+    fi
     if grep -qiE "Total DB Size| size:[[:space:]]*[0-9]+" "$du_f" 2>/dev/null; then
         grep -i "Total DB Size" "$du_f" 2>/dev/null | head -n 2 | tr -d '\r' | sed "s/^/${indent}/"
         awk '
@@ -113,6 +117,7 @@ _NS_CASE_DIR=""
 _NS_CASE_NUM=""
 _NS_TRIAGE_BASE=""
 _NS_NODE_DIR=""
+_NS_FILE_PREFIX=""
 
 # --------------------------------------------------------------------
 # 2. NAVIGATION, UTILITIES & SMART 500-LINE PAGER
@@ -412,6 +417,7 @@ _ns_ctx() {
     _NS_CASE_NUM=""
     _NS_TRIAGE_BASE=""
     _NS_NODE_DIR=""
+    _NS_FILE_PREFIX=""
 
     # 1. Upward walk from PWD
     local dir="$PWD"
@@ -562,6 +568,11 @@ _ns_case_triage_dir() {
     _NS_CASE_NUM="$case_num"
     _NS_TRIAGE_BASE="$case_dir/${case_num}_triage"
     _NS_NODE_DIR="$_NS_TRIAGE_BASE/$node_tag"
+    if [ "$case_num" = "$(echo "$bname" | sed 's/[^A-Za-z0-9._-]/_/g')" ]; then
+        _NS_FILE_PREFIX="${node_tag}"
+    else
+        _NS_FILE_PREFIX="${case_num}_${node_tag}"
+    fi
 
     if [ "$do_mkdir" -eq 1 ]; then
         if ! mkdir -p "$_NS_NODE_DIR" 2>/dev/null; then
@@ -754,16 +765,13 @@ _ns_list_rotated_logs() {
     # Count found rotated generations (handles both BSD newsyslog starting at .0 and Python RotatingFileHandler starting at .1)
     local n=0 found=0 max_idx=$((max_rot + 2))
     while [ "$n" -le "$max_idx" ] && [ "$found" -lt "$max_rot" ]; do
-        local hit=0
         if [ -f "$dir/$base.$n" ]; then
             printf '%s\n' "$dir/$base.$n"
-            hit=1
-        fi
-        if [ -f "$dir/$base.$n.gz" ]; then
+            found=$((found + 1))
+        elif [ -f "$dir/$base.$n.gz" ]; then
             printf '%s\n' "$dir/$base.$n.gz"
-            hit=1
+            found=$((found + 1))
         fi
-        [ "$hit" -eq 1 ] && found=$((found + 1))
         n=$((n + 1))
     done
 }
@@ -775,7 +783,16 @@ _ns_list_dated_logs() {
     local max_files="${3:-6}"
     [ -d "$dir" ] || return 0
 
-    find "$dir" -maxdepth 1 -type f -name "$glob_pat" 2>/dev/null | sort -r | head -n "$max_files"
+    local f cnt=0
+    while IFS= read -r f; do
+        [ -z "$f" ] && continue
+        case "$f" in
+            *.gz) [ -f "${f%.gz}" ] && continue ;;
+        esac
+        printf '%s\n' "$f"
+        cnt=$((cnt + 1))
+        [ "$cnt" -ge "$max_files" ] && break
+    done < <(find "$dir" -maxdepth 1 -type f -name "$glob_pat" 2>/dev/null | sort -r)
 }
 
 # --------------------------------------------------------------------
@@ -1048,7 +1065,7 @@ rec() {
             echo "  terminal title codes stripped safely for FreeBSD) into 06_session_rec.txt."
             echo ""
             echo "Where logs are saved:"
-            echo "  - Inside a bundle : <CASE_NUM>_triage/<Node>/06_session_rec.txt (WinSCP-ready)"
+            echo "  - Inside a bundle : <CASE_NUM>_triage/<Node>/<CASE>_<Node>_06_session_rec.txt"
             echo "  - Outside a bundle: ./06_session_rec.txt"
             echo ""
             echo "Safety & Automation:"
@@ -1112,7 +1129,7 @@ rec() {
         target_root="$_NS_ROOT"
         local node_dir
         node_dir=$(_ns_case_triage_dir --mkdir)
-        final_log="$node_dir/06_session_rec.txt"
+        final_log="$node_dir/${_NS_FILE_PREFIX}_06_session_rec.txt"
     fi
 
     local raw_tmp
