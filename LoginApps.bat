@@ -2,7 +2,7 @@
 set "LOGFILE=%~dp0loginscript.log"
 
 :: --- AUTO-UPDATE CONFIG (Point this to your GitHub raw file URL) ---
-set "UPDATE_URL=https://raw.githubusercontent.com/HiTechNishachar/Netscaler/main/loginscript.bat"
+set "UPDATE_URL=https://raw.githubusercontent.com/HiTechNishachar/Netscaler/refs/heads/main/LoginApps.bat"
 set "UPDATE_INTERVAL_DAYS=7"
 set "STAMP_FILE=%~dp0.last_update_check"
 set "SELF_PATH=%~f0"
