@@ -6,6 +6,7 @@
 # Silent capability probe & safe TTY writer (never errors in pipes/non-TTY runs)
 _have() { command -v "$1" >/dev/null 2>&1; }
 _ns_tty() {
+    [ "${_NS_NO_TTY:-0}" = "1" ] && return 0
     if [ -t 1 ] || [ -c /dev/tty ]; then
         { printf '%b\n' "$*" >/dev/tty; } 2>/dev/null || true
     fi
@@ -17,7 +18,7 @@ _ns_spin_start() {
     local msg="$1"
     [ "${_NS_SPIN_LOCK:-0}" = "1" ] && return 0
     _ns_spin_stop
-    [ -t 0 ] && [ -c /dev/tty ] && [ "${_NS_REC_ACTIVE:-0}" != "1" ] || return 0
+    [ "${_NS_NO_TTY:-0}" != "1" ] && [ -t 0 ] && [ -c /dev/tty ] && [ "${_NS_REC_ACTIVE:-0}" != "1" ] || return 0
     local parent_pid="${BASHPID:-$$}"
     local cols
     cols=$(tput cols </dev/tty 2>/dev/null || echo "${COLUMNS:-80}")
@@ -56,7 +57,7 @@ _ns_spin_stop() {
         local sp="$_NS_SPIN_PID"
         _NS_SPIN_PID=""
         kill "$sp" 2>/dev/null || true
-        [ -c /dev/tty ] && { printf '\r\033[K' >/dev/tty; } 2>/dev/null || true
+        [ "${_NS_NO_TTY:-0}" != "1" ] && [ -c /dev/tty ] && { printf '\r\033[K' >/dev/tty; } 2>/dev/null || true
     fi
 }
 
