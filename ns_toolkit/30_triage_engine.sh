@@ -2022,7 +2022,7 @@ _nsdeep_run_node() {
   File Prefix   : \e[36m${_NS_FILE_PREFIX}_\e[0m"
     echo -e "\e[1;36m================================================================================\e[0m"
 
-    # Pre-warm authoritative 'show --classic' ONCE on ADC/BLX so Step 1 (01_), Step 2 (02_), and Step 3 (03_) share it!
+    # Pre-warm 'show --classic' ONCE on ADC/BLX (heuristic server output; nsaudit runs exact classic checks)
     if { [ "$BTYPE" = "ADC" ] || [ "$BTYPE" = "BLX" ]; } && _have show && [ -d "$_NS_ROOT" ]; then
         ( cd "$_NS_ROOT" && PYTHONWARNINGS="ignore::SyntaxWarning" show --classic </dev/null 2>&1 ) | LC_ALL=C grep -a -vE "SyntaxWarning:" | _ns_strip_ansi > "$_NS_CACHE_DIR/show_classic.out" 2>/dev/null || true
     fi
