@@ -170,7 +170,7 @@ nsshow() {
     local idx=0
     local spin='|/-\'
     local has_tty=0
-    [ "$show_quiet" != "1" ] && [ -t 0 ] && [ -r /dev/tty ] && has_tty=1
+    [ "${_NS_NO_TTY:-0}" != "1" ] && [ "$show_quiet" != "1" ] && [ -t 0 ] && [ -r /dev/tty ] && has_tty=1
     local max_wait="${NS_SHOW_TIMEOUT:-0}"
     local active_pid=""
     local aborted=0
@@ -2032,7 +2032,7 @@ _nsdeep_run_node() {
     printf "  [1/%d] Generating 01_nstriage_report.txt (Phase 1 Scorecard)..." "$total_steps"
     _NS_INTERNAL_CALL=1 nstriage -q --silent-end >/dev/null 2>&1
     _ns_spin_stop
-    if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [1/%d] Generating 01_nstriage_report.txt (Phase 1 Scorecard)..." "$total_steps" >/dev/tty; } 2>/dev/null || true; fi
+    if [ "${_NS_NO_TTY:-0}" != "1" ] && [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [1/%d] Generating 01_nstriage_report.txt (Phase 1 Scorecard)..." "$total_steps" >/dev/tty; } 2>/dev/null || true; fi
     printf " DONE (%ds)\n" "$((SECONDS - s1))"
 
     # --- STEP 2: 02_show_triage.txt (Live ticker with >180s yellow slow hint & 's' skip; skipped on Backups/NSCONF) ---
@@ -2178,7 +2178,7 @@ _nsdeep_run_node() {
     _ns_write_with_toc "$OUTDIR/${_NS_FILE_PREFIX}_03_system_inventory.txt" "03 SYSTEM INVENTORY ($BNAME | $BTYPE)" "$inv_meta" "$inv_body" "$inv_toc"
     rm -f "$inv_meta" "$inv_body" "$inv_toc"
     _ns_spin_stop
-    if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [%d/%d] Generating 03_system_inventory.txt (TOC + Architecture & Audits)..." "$step_inv" "$total_steps" >/dev/tty; } 2>/dev/null || true; fi
+    if [ "${_NS_NO_TTY:-0}" != "1" ] && [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [%d/%d] Generating 03_system_inventory.txt (TOC + Architecture & Audits)..." "$step_inv" "$total_steps" >/dev/tty; } 2>/dev/null || true; fi
     printf " DONE (%ds)\n" "$((SECONDS - s3))"
 
     # --- STEP 4: 04_recent_logs.txt (Skipped cleanly for Backups & standalone ns.conf) ---
@@ -2302,7 +2302,7 @@ _nsdeep_run_node() {
 
     _ns_write_with_toc "$OUTDIR/${_NS_FILE_PREFIX}_04_recent_logs.txt" "04 RECENT LOGS & SMART DEDUP ($BNAME | $BTYPE)" "$log_meta" "$log_body" "$log_toc"
     rm -f "$log_meta" "$log_body" "$log_toc"
-    if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [4/%d] Generating 04_recent_logs.txt (Smart Dedup, max %d rot / %d raw)..." "$total_steps" "$max_rot" "$max_raw" >/dev/tty; } 2>/dev/null || true; fi
+    if [ "${_NS_NO_TTY:-0}" != "1" ] && [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [4/%d] Generating 04_recent_logs.txt (Smart Dedup, max %d rot / %d raw)..." "$total_steps" "$max_rot" "$max_raw" >/dev/tty; } 2>/dev/null || true; fi
     printf " DONE (%ds)\n" "$((SECONDS - s4))"
 
     fi
@@ -2322,7 +2322,7 @@ _nsdeep_run_node() {
         } > "$f05_tmp"
         _ns_write_atomic "$OUTDIR/${_NS_FILE_PREFIX}_05_config_diff.txt" "$f05_tmp"
         _ns_spin_stop
-        if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [%d/%d] Generating 05_config_diff.txt (%s)..." "$step_diff" "$total_steps" "$diff_lbl" >/dev/tty; } 2>/dev/null || true; fi
+        if [ "${_NS_NO_TTY:-0}" != "1" ] && [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [%d/%d] Generating 05_config_diff.txt (%s)..." "$step_diff" "$total_steps" "$diff_lbl" >/dev/tty; } 2>/dev/null || true; fi
         printf " DONE (%ds)\n" "$((SECONDS - s5))"
     fi
 
@@ -2333,7 +2333,7 @@ _nsdeep_run_node() {
         _ns_spin_start "[+] Running nsgw -s (Gateway <-> CVAD Boundary Report)"
         _NS_INTERNAL_CALL=1 _NS_REC_ACTIVE=1 _NS_SPIN_LOCK=1 nsgw -s >/dev/null 2>&1
         _ns_spin_stop
-        if [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [+] Generating 07_gw_cvad_report.txt (Gateway <-> CVAD Boundary Proof)..." >/dev/tty; } 2>/dev/null || true; fi
+        if [ "${_NS_NO_TTY:-0}" != "1" ] && [ -t 1 ] && [ -c /dev/tty ]; then { printf "\r\033[K  [+] Generating 07_gw_cvad_report.txt (Gateway <-> CVAD Boundary Proof)..." >/dev/tty; } 2>/dev/null || true; fi
         printf " DONE (%ds)\n" "$((SECONDS - sgw))"
     fi
 
