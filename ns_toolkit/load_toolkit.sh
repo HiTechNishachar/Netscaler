@@ -249,7 +249,7 @@ nsupdate() {
     if [ ${#baks[@]} -gt 2 ]; then
         for ((bi=2; bi<${#baks[@]}; bi++)); do rm -f "${baks[$bi]}" 2>/dev/null || true; done
     fi
-    find /tmp -maxdepth 1 -user "$(id -u)" -name "ns_update.*" -mtime +0 -exec rm -rf {} + 2>/dev/null || true
+    find /tmp -maxdepth 1 -user "$(id -u)" -name "ns_update.*" -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
 
     echo -e "\e[32m[OK] Updated $((mod_cnt + 1)) toolkit file(s) from GitHub (${repo} @ ${branch}).\e[0m"
     nsreload -q
@@ -655,7 +655,7 @@ nsclean() {
     fi
     local my_uid
     my_uid=$(id -u 2>/dev/null)
-    while IFS= read -r c; do [ -n "$c" ] && candidates+=("$c"); done < <(find /tmp -maxdepth 1 -user "$my_uid" -name "ns_*" -mtime +0 2>/dev/null)
+    while IFS= read -r c; do [ -n "$c" ] && candidates+=("$c"); done < <(find /tmp -maxdepth 1 -user "$my_uid" -name "ns_*" -mmin +1440 2>/dev/null)
     while IFS= read -r c; do [ -n "$c" ] && candidates+=("$c"); done < <(find "$HOME" -maxdepth 1 -type f -name "ns_dryrun_report*.txt" 2>/dev/null)
     while IFS= read -r c; do [ -n "$c" ] && candidates+=("$c"); done < <(find "$_NS_TOOLKIT_DIR" -maxdepth 2 -type f \( -name "*.bak" -o -name "*.orig" -o -name "*.tmp" \) 2>/dev/null)
     local ldir="$_NS_TOOLKIT_DIR/.usage_logs"
