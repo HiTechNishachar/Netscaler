@@ -24,7 +24,7 @@ nsaudit() {
                 echo ""
                 echo "What it checks:"
                 echo "  1. Upgrade Readiness, Classic Policy & Config-Loop Blockers (--upgrade)"
-                echo "     - Classic expressions, deprecated commands, legacy .lic files, weak TLS"
+                echo "     - Classic policies (active/bound vs bypassed/orphaned), deprecated cmds, .lic, weak TLS"
                 echo "     - Analytics-profile af_collector_rest_ loop (>20 dupes / -transport rest)"
                 echo "     - EISN (-enhancedISNgeneration) vulnerable-build & post-upgrade revert checks"
                 echo "  2. Bindings, Reuse Killers, SSL/TLS, HTTP/2 & Redirect Traps (--bindings)"
@@ -132,16 +132,85 @@ nsaudit() {
     # Single-pass pure-FreeBSD awk static analyzer over ns.conf
     local awk_out
     awk_out=$(awk '
-        function parse_tokens(line, out,    n, len, i, ch, inq, tok) {
+        function parse_tokens(line, out,    n, len, i, ch, nx, inq, tok) {
             n=0; tok=""; inq=0; len=length(line)
             for (i=1; i<=len; i++) {
                 ch = substr(line, i, 1)
+                if (inq && ch == "\\" && i < len) {
+                    nx = substr(line, i + 1, 1)
+                    if (nx == "\"" || nx == "\\") { tok = tok ch nx; i++; continue }
+                }
                 if (ch == "\"") { inq = !inq; continue }
                 if (!inq && (ch == " " || ch == "\t")) { if (tok != "") { n++; out[n]=tok; tok="" } }
                 else { tok = tok ch }
             }
             if (tok != "") { n++; out[n]=tok }
             return n
+        }
+        function add_csv(arr, k, v) {
+            if (v == "") return
+            if (!(k in arr)) arr[k] = v
+            else if (index("," arr[k] ",", "," v ",") == 0) arr[k] = arr[k] "," v
+        }
+        function state_rank(st) {
+            if (st == "ACTIVE") return 4
+            if (st == "BYPASSED") return 3
+            if (st == "DISABLED") return 2
+            return 1
+        }
+        function classify_pol(p, is_auth,    best, ctx, arr, n, i, nm) {
+            best = "UNBOUND"; ctx = "unbound/orphaned"
+            if (p == "") return "ACTIVE|expression/non-add line"
+            if (p in pol_bind_sys) return "ACTIVE|system global"
+            if (p in pol_bind_glob) return "ACTIVE|" pol_bind_glob[p]
+            if (p in pol_bind_vs) {
+                n = split(pol_bind_vs[p], arr, ",")
+                for (i=1; i<=n; i++) {
+                    nm = arr[i]
+                    if (!(nm in vs_dis)) return "ACTIVE|vserver:" nm
+                    else if (state_rank("DISABLED") > state_rank(best)) { best = "DISABLED"; ctx = "disabled vserver:" nm }
+                }
+            }
+            if (p in pol_bind_aaavs) {
+                n = split(pol_bind_aaavs[p], arr, ",")
+                for (i=1; i<=n; i++) {
+                    nm = arr[i]
+                    if (aaa_state[nm] == "ACTIVE") return "ACTIVE|aaa:" nm
+                    else if (aaa_state[nm] == "DISABLED" && state_rank("DISABLED") > state_rank(best)) { best = "DISABLED"; ctx = "disabled aaa:" nm }
+                }
+            }
+            if (p in pol_bind_lbl) {
+                n = split(pol_bind_lbl[p], arr, ",")
+                for (i=1; i<=n; i++) {
+                    nm = arr[i]
+                    if (lbl_state[nm] == "ACTIVE") return "ACTIVE|label:" nm
+                    else if (lbl_state[nm] == "DISABLED" && state_rank("DISABLED") > state_rank(best)) { best = "DISABLED"; ctx = "disabled label:" nm }
+                }
+            }
+            if (p in pol_bind_vpnglob) {
+                if (is_auth && all_vpn_have_ap) {
+                    if (state_rank("BYPASSED") > state_rank(best)) { best = "BYPASSED"; ctx = "vpn global (bypassed by -authnProfile)" }
+                } else {
+                    return "ACTIVE|vpn global"
+                }
+            }
+            return best "|" ctx
+        }
+        function classify_action(act,    best, ctx, p, res, bar, st, cx) {
+            best = ""; ctx = ""
+            for (p in pol_to_act) {
+                if (pol_to_act[p] == act) {
+                    res = classify_pol(p, 1)
+                    bar = index(res, "|")
+                    st = substr(res, 1, bar - 1)
+                    cx = substr(res, bar + 1)
+                    if (best == "" || state_rank(st) > state_rank(best)) {
+                        best = st; ctx = cx " via " p
+                    }
+                }
+            }
+            if (best == "") return "UNBOUND|no referencing policy"
+            return best "|" ctx
         }
         {
             gsub(/\r/, "")
@@ -223,18 +292,26 @@ nsaudit() {
             }
 
             # Classic policy / upgrade blockers (FP-02 fixed: positional vpn sessionPolicy is valid in Advanced!)
+            is_cl = 0
             if (ln ~ /ns_true|ns_false|REQ\.HTTP\.|REQ\.IP\.|REQ\.TCP\.|REQ\.UDP\.|REQ\.SSL\.|RES\.HTTP\.|SYS\.EVAL_CLASSIC_EXPR|-BypassSafetyCheck/) {
-                classic_cnt++
-                if (classic_cnt <= 8) classic_ex[classic_cnt] = ln
+                is_cl = 1
             } else if (t[1] == "add" && t[2] == "filter" && t[3] == "policy") {
-                classic_cnt++
-                if (classic_cnt <= 8) classic_ex[classic_cnt] = ln
+                is_cl = 1
             } else if (t[1] == "add" && t[2] == "authentication" && t[3] ~ /^(ldapPolicy|radiusPolicy|samlPolicy|tacacsPolicy|certPolicy|negotiatePolicy)$/) {
-                classic_cnt++
-                if (classic_cnt <= 8) classic_ex[classic_cnt] = ln
+                is_cl = 1
             } else if (t[1] == "add" && t[2] == "cs" && t[3] == "policy" && ln ~ /-(url|domain)[ \t]+/) {
+                is_cl = 1
+            }
+            if (is_cl) {
                 classic_cnt++
-                if (classic_cnt <= 8) classic_ex[classic_cnt] = ln
+                c_name = ""; c_auth = 0
+                if (t[1] == "add" && nt >= 4 && (tolower(t[3]) == "policy" || t[3] ~ /(Policy|policy)$/)) {
+                    c_name = t[4]
+                    if (t[2] == "authentication") c_auth = 1
+                }
+                classic_name[classic_cnt] = c_name
+                classic_auth[classic_cnt] = c_auth
+                classic_line[classic_cnt] = ln
             } else if (t[1] == "add" && t[2] == "policy" && t[3] == "patclass") {
                 dep_cnt++; if (dep_cnt <= 6) dep_ex[dep_cnt] = ln
             } else if (t[1] == "add" && (t[2] == "lsn" || t[2] == "urlfiltering")) {
@@ -323,6 +400,23 @@ nsaudit() {
                 for (i=5; i<nt; i++) {
                     if (t[i] == "-httpProfileName") vs_hp[vn] = t[i+1]
                     if (t[i] == "-redirURL") vs_has_redir[vn] = 1
+                    if (vt == "vpn" && t[i] == "-authnProfile") vs_authn_prof[vn] = t[i+1]
+                    if ((vt == "lb" || vt == "cs") && t[i] == "-authnVsName") nonvpn_aaa_vs[t[i+1]] = 1
+                }
+            }
+            if (t[1] == "set" && t[2] == "vpn" && t[3] == "vserver" && nt >= 5) {
+                for (i=5; i<nt; i++) {
+                    if (t[i] == "-authnProfile") vs_authn_prof[t[4]] = t[i+1]
+                }
+            }
+            if (t[1] == "set" && (t[2] == "lb" || t[2] == "cs") && t[3] == "vserver" && nt >= 5) {
+                for (i=5; i<nt; i++) {
+                    if (t[i] == "-authnVsName") nonvpn_aaa_vs[t[i+1]] = 1
+                }
+            }
+            if ((t[1] == "add" || t[1] == "set") && t[2] == "authentication" && t[3] == "authnProfile" && nt >= 5) {
+                for (i=5; i<nt; i++) {
+                    if (t[i] == "-authnVsName") authn_prof_vs[t[4]] = t[i+1]
                 }
             }
             if (t[1] == "disable" && (t[2]=="lb" || t[2]=="cs" || t[2]=="vpn" || t[2]=="authentication" || t[2]=="gslb") && t[3]=="vserver" && nt >= 4) {
@@ -406,7 +500,51 @@ nsaudit() {
                 has_agg = 1
             }
 
-            # AAA / Gateway / nFactor / Admin RADIUS 2FA
+            # AAA / Gateway / nFactor / Admin RADIUS 2FA + policy->action mapping
+            if (t[1] == "add" && t[2] == "authentication" && tolower(t[3]) == "policy" && nt >= 6) {
+                for (i=5; i<nt; i++) {
+                    if (tolower(t[i]) == "-action") { pol_to_act[t[4]] = t[i+1]; break }
+                }
+            }
+            if (t[1] == "add" && t[2] == "authentication" && t[3] ~ /^(ldapPolicy|radiusPolicy|samlPolicy|tacacsPolicy|certPolicy|negotiatePolicy)$/ && nt >= 6) {
+                pol_to_act[t[4]] = t[6]
+            }
+            if (t[1] == "bind" && nt >= 4) {
+                if (t[2] == "system" && t[3] == "global") {
+                    bpol = (t[4] !~ /^-/) ? t[4] : ""
+                    bnf = ""
+                    for (i=4; i<nt; i++) {
+                        if (t[i] == "-policyName" || t[i] == "-policy") bpol = t[i+1]
+                        if (t[i] == "-nextFactor") bnf = t[i+1]
+                    }
+                    if (bpol != "") pol_bind_sys[bpol] = 1
+                    if (bnf != "" && toupper(bnf) != "END") sys_nf_seed[bnf] = 1
+                } else if (t[2] == "vpn" && t[3] == "global") {
+                    bpol = (t[4] !~ /^-/) ? t[4] : ""
+                    for (i=4; i<nt; i++) if (t[i] == "-policyName" || t[i] == "-policy") bpol = t[i+1]
+                    if (bpol != "") pol_bind_vpnglob[bpol] = 1
+                } else if ((t[2] == "lb" || t[2] == "cs" || t[2] == "gslb" || t[2] == "appfw" || t[2] == "responder" || t[2] == "rewrite" || t[2] == "audit" || t[2] == "cache" || t[2] == "cmp" || t[2] == "filter") && t[3] == "global") {
+                    bpol = (t[4] !~ /^-/) ? t[4] : ""
+                    for (i=4; i<nt; i++) if (t[i] == "-policyName" || t[i] == "-policy") bpol = t[i+1]
+                    if (bpol != "") pol_bind_glob[bpol] = t[2] " global"
+                } else if ((t[2] == "lb" || t[2] == "cs" || t[2] == "vpn" || t[2] == "gslb") && t[3] == "vserver" && nt >= 5) {
+                    bpol = ""
+                    for (i=5; i<nt; i++) if (t[i] == "-policyName" || t[i] == "-policy") bpol = t[i+1]
+                    if (bpol != "") add_csv(pol_bind_vs, bpol, t[4])
+                } else if (t[2] == "authentication" && t[3] == "vserver" && nt >= 5) {
+                    bpol = ""
+                    for (i=5; i<nt; i++) if (t[i] == "-policyName" || t[i] == "-policy") bpol = t[i+1]
+                    if (bpol != "") add_csv(pol_bind_aaavs, bpol, t[4])
+                } else if (t[3] == "policylabel" && nt >= 5) {
+                    bpol = ""; bnf = ""
+                    for (i=5; i<nt; i++) {
+                        if (t[i] == "-policyName" || t[i] == "-policy") bpol = t[i+1]
+                        if (t[i] == "-nextFactor") bnf = t[i+1]
+                    }
+                    if (bpol != "") add_csv(pol_bind_lbl, bpol, t[4])
+                    if (t[2] == "authentication" && bnf != "" && toupper(bnf) != "END") add_csv(lbl_next_lbl, t[4], bnf)
+                }
+            }
             if (t[1] == "add" && t[2] == "authentication" && t[3] == "ldapAction" && nt >= 4) {
                 ldap_cnt++
                 if (ln ~ /-secType[ \t]+PLAINTEXT/ || (ln !~ /-secType[ \t]+(SSL|TLS)/ && ln !~ /-serverPort[ \t]+636/)) {
@@ -451,7 +589,7 @@ nsaudit() {
                         pol = t[i+1]
                         nf = ""
                         for (j=5; j<nt; j++) if (t[j] == "-nextFactor") nf = t[j+1]
-                        if (nf != "" && toupper(nf) != "END") nf_targets[nf] = "VPN:" t[4] "->" pol
+                        if (nf != "" && toupper(nf) != "END") { nf_targets[nf] = "VPN:" t[4] "->" pol; add_csv(vs_nf_seed, t[4], nf) }
                         nfac_edges[++nfac_n] = "VPN:" t[4] " -> " pol (nf ? " [nextFactor: " nf "]" : "")
                     }
                 }
@@ -465,7 +603,7 @@ nsaudit() {
                 if (pol != "") {
                     tag = (t[3] == "vserver") ? "AAA" : "LABEL"
                     if (t[3] == "policylabel") plabel_has_pol[t[4]] = 1
-                    if (nf != "" && toupper(nf) != "END") nf_targets[nf] = tag ":" t[4] "->" pol
+                    if (nf != "" && toupper(nf) != "END") { nf_targets[nf] = tag ":" t[4] "->" pol; if (t[3] == "vserver") add_csv(aaa_nf_seed, t[4], nf) }
                     nfac_edges[++nfac_n] = tag ":" t[4] " -> " pol (nf ? " [nextFactor: " nf "]" : "")
                 }
             }
@@ -481,8 +619,79 @@ nsaudit() {
             printf "META|SPA|%d\n", (spa_enabled+0)
             printf "META|LOGACT|%d|%d\n", (logaction_used+0), (userdef_syslog+0)
 
-            printf "UPG|CLASSIC|%d\n", classic_cnt+0
-            for (i=1; i<=classic_cnt && i<=8; i++) printf "UPG_EX|CLASSIC|%s\n", classic_ex[i]
+            # Compute active VPN -authnProfile coverage, AAA vServer state & nFactor policylabel reachability
+            act_vpn_tot = 0; act_vpn_ap = 0
+            for (vv in vpn_vs) {
+                if (!(vv in vs_dis)) {
+                    act_vpn_tot++
+                    if (vv in vs_authn_prof) act_vpn_ap++
+                }
+                if (vv in vs_authn_prof) {
+                    av = authn_prof_vs[vs_authn_prof[vv]]
+                    if (av != "") {
+                        if (!(vv in vs_dis)) aaa_act_ref[av] = 1
+                        else aaa_dis_ref[av] = 1
+                    }
+                }
+            }
+            all_vpn_have_ap = (act_vpn_tot > 0 && act_vpn_tot == act_vpn_ap) ? 1 : 0
+            for (av in nonvpn_aaa_vs) aaa_act_ref[av] = 1
+            for (av in aaa_vs) {
+                if (av in vs_dis) aaa_state[av] = "DISABLED"
+                else if (av in aaa_act_ref) aaa_state[av] = "ACTIVE"
+                else if (av in aaa_dis_ref) aaa_state[av] = "DISABLED"
+                else aaa_state[av] = "ACTIVE"
+            }
+            for (av in aaa_act_ref) if (!(av in aaa_state)) aaa_state[av] = "ACTIVE"
+            for (av in aaa_dis_ref) if (!(av in aaa_state)) aaa_state[av] = "DISABLED"
+
+            for (pl in sys_nf_seed) lbl_state[pl] = "ACTIVE"
+            for (vv in vs_nf_seed) {
+                nsn = split(vs_nf_seed[vv], nsa, ",")
+                vst = (vv in vs_dis) ? "DISABLED" : "ACTIVE"
+                for (si=1; si<=nsn; si++) {
+                    pl = nsa[si]
+                    if (!(pl in lbl_state) || state_rank(vst) > state_rank(lbl_state[pl])) lbl_state[pl] = vst
+                }
+            }
+            for (av in aaa_nf_seed) {
+                nsn = split(aaa_nf_seed[av], nsa, ",")
+                ast = (av in aaa_state) ? aaa_state[av] : "ACTIVE"
+                for (si=1; si<=nsn; si++) {
+                    pl = nsa[si]
+                    if (!(pl in lbl_state) || state_rank(ast) > state_rank(lbl_state[pl])) lbl_state[pl] = ast
+                }
+            }
+            for (pass=1; pass<=20; pass++) {
+                changed = 0
+                for (p1 in lbl_next_lbl) {
+                    if (!(p1 in lbl_state)) continue
+                    nsn = split(lbl_next_lbl[p1], nsa, ",")
+                    for (si=1; si<=nsn; si++) {
+                        p2 = nsa[si]
+                        if (!(p2 in lbl_state) || state_rank(lbl_state[p1]) > state_rank(lbl_state[p2])) {
+                            lbl_state[p2] = lbl_state[p1]
+                            changed = 1
+                        }
+                    }
+                }
+                if (!changed) break
+            }
+
+            cl_act = 0; cl_byp = 0; cl_dis = 0; cl_unb = 0; cl_shown = 0
+            for (i=1; i<=classic_cnt; i++) {
+                cres = classify_pol(classic_name[i], classic_auth[i])
+                cbar = index(cres, "|")
+                cst = substr(cres, 1, cbar - 1)
+                ccx = substr(cres, cbar + 1)
+                if (cst == "ACTIVE") cl_act++
+                else if (cst == "BYPASSED") cl_byp++
+                else if (cst == "DISABLED") cl_dis++
+                else cl_unb++
+                if (++cl_shown <= 12) cl_rec[cl_shown] = cst "|" ccx "|" classic_line[i]
+            }
+            printf "UPG|CLASSIC|%d|%d|%d|%d|%d\n", classic_cnt+0, cl_act+0, cl_byp+0, cl_dis+0, cl_unb+0
+            for (i=1; i<=cl_shown; i++) printf "UPG_EX|CLASSIC|%s\n", cl_rec[i]
             printf "UPG|DEP|%d\n", dep_cnt+0
             for (i=1; i<=dep_cnt && i<=6; i++) printf "UPG_EX|DEP|%s\n", dep_ex[i]
             printf "UPG|SSL_DEF_PROF|%d\n", ssl_def_prof+0
@@ -543,10 +752,19 @@ nsaudit() {
             }
 
             printf "AAA|LDAP_CNT|%d\n", ldap_cnt+0
-            for (i=1; i<=ldap_plain_cnt; i++) printf "AAA|LDAP_PLAIN|%s\n", ldap_plain[i]
+            for (i=1; i<=ldap_plain_cnt; i++) {
+                ares = classify_action(ldap_plain[i])
+                printf "AAA|LDAP_PLAIN|%s|%s\n", ares, ldap_plain[i]
+            }
             printf "AAA|SAML_CNT|%d\n", saml_cnt+0
-            for (i=1; i<=saml_nosign_cnt; i++) printf "AAA|SAML_NOSIGN|%s\n", saml_nosign[i]
-            for (i=1; i<=saml_norelay_cnt; i++) printf "AAA|SAML_NORELAY|%s\n", saml_norelay[i]
+            for (i=1; i<=saml_nosign_cnt; i++) {
+                ares = classify_action(saml_nosign[i])
+                printf "AAA|SAML_NOSIGN|%s|%s\n", ares, saml_nosign[i]
+            }
+            for (i=1; i<=saml_norelay_cnt; i++) {
+                ares = classify_action(saml_norelay[i])
+                printf "AAA|SAML_NORELAY|%s|%s\n", ares, saml_norelay[i]
+            }
             for (v in vpn_vs) {
                 if (!(v in vs_dis)) vpn_act_cnt++
                 if (!(v in vs_dis) && !(v in vpn_has_sta)) printf "AAA|VPN_NO_STA|%s\n", v
@@ -584,13 +802,14 @@ nsaudit() {
         }
     ' "$CONF" 2>/dev/null)
 
-    local ver_hdr classic_cnt dep_cnt ssl_dp weak_tls
+    local ver_hdr classic_cnt=0 cl_act=0 cl_byp=0 cl_dis=0 cl_unb=0 dep_cnt ssl_dp weak_tls
     ver_hdr=$(echo "$awk_out"     | awk -F'|' '$1=="META" && $2=="VER" {print $3; exit}')
-    classic_cnt=$(echo "$awk_out" | awk -F'|' '$1=="UPG" && $2=="CLASSIC" {print $3; exit}')
+    IFS='|' read -r _ _ classic_cnt cl_act cl_byp cl_dis cl_unb <<< "$(echo "$awk_out" | grep '^UPG|CLASSIC|' | head -n 1)"
     dep_cnt=$(echo "$awk_out"     | awk -F'|' '$1=="UPG" && $2=="DEP" {print $3; exit}')
     ssl_dp=$(echo "$awk_out"      | awk -F'|' '$1=="UPG" && $2=="SSL_DEF_PROF" {print $3; exit}')
     weak_tls=$(echo "$awk_out"    | awk -F'|' '$1=="UPG" && $2=="WEAK_TLS" {print $3; exit}')
-    classic_cnt=${classic_cnt:-0}; dep_cnt=${dep_cnt:-0}; ssl_dp=${ssl_dp:-0}; weak_tls=${weak_tls:-0}
+    classic_cnt=${classic_cnt:-0}; cl_act=${cl_act:-0}; cl_byp=${cl_byp:-0}; cl_dis=${cl_dis:-0}; cl_unb=${cl_unb:-0}
+    dep_cnt=${dep_cnt:-0}; ssl_dp=${ssl_dp:-0}; weak_tls=${weak_tls:-0}
 
     local mode_l2=0 mode_mbf=0 dsr_cnt=0 has_agg=0 ha_pair=0 ha_inc=0 ts_over_nsip=0
     local eisn_cfg="DEFAULT" af_dupes=0 af_coll=0 uitheme_c=0 spa_on=0 logact_c=0 udef_sys=0 nsip_val="" nsmask_val=""
@@ -683,7 +902,7 @@ nsaudit() {
         fi
     fi
 
-    local ldap_plain saml_nosign saml_norelay vpn_nosta nf_deadend missing_lschema="" rad_cnt=0 oauth_cnt=0 cluster_cnt=0 vpn_act_cnt=0
+    local vpn_nosta nf_deadend missing_lschema="" rad_cnt=0 oauth_cnt=0 cluster_cnt=0 vpn_act_cnt=0
     local admin_2fa_bad admin_2fa_nonf
     nf_deadend=$(echo "$awk_out"    | awk -F'|' '$1=="AAA" && $2=="NF_DEADEND" {print $3}')
     admin_2fa_bad=$(echo "$awk_out" | awk -F'|' '$1=="AAA" && $2=="ADMIN_2FA_BAD" {print $3}')
@@ -705,11 +924,15 @@ nsaudit() {
     fi
     local auth_classic_note=""
     if [ -z "$EXPLICIT_CONF" ] && [ -z "$PART" ] && [ "$PICK_CONF" -eq 0 ] && [ -n "${_NS_CACHE_DIR:-}" ] && [ -s "$_NS_CACHE_DIR/show_classic.out" ]; then
-        auth_classic_note=" (authoritative 'show --classic' cached in 02_show_triage.txt)"
+        auth_classic_note=" (cached 'show --classic' in 02_show_triage.txt is heuristic only; rely on nsaudit above)"
     fi
-    ldap_plain=$(echo "$awk_out"   | awk -F'|' '$1=="AAA" && $2=="LDAP_PLAIN" {print $3}')
-    saml_nosign=$(echo "$awk_out"  | awk -F'|' '$1=="AAA" && $2=="SAML_NOSIGN" {print $3}')
-    saml_norelay=$(echo "$awk_out" | awk -F'|' '$1=="AAA" && $2=="SAML_NORELAY" {print $3}')
+    local ldap_plain_act ldap_plain_inact saml_nosign_act saml_nosign_inact saml_norelay_act saml_norelay_inact
+    ldap_plain_act=$(echo "$awk_out"     | awk -F'|' '$1=="AAA" && $2=="LDAP_PLAIN" && $3=="ACTIVE" { printf "%s [ACTIVE: %s]\n", $5, $4 }')
+    ldap_plain_inact=$(echo "$awk_out"   | awk -F'|' '$1=="AAA" && $2=="LDAP_PLAIN" && $3!="ACTIVE" { lbl=($3=="DISABLED"?"DISABLED VS":($3=="BYPASSED"?"BYPASSED":"UNBOUND/ORPHANED")); printf "%s [%s: %s]\n", $5, lbl, $4 }')
+    saml_nosign_act=$(echo "$awk_out"    | awk -F'|' '$1=="AAA" && $2=="SAML_NOSIGN" && $3=="ACTIVE" { printf "%s [ACTIVE: %s]\n", $5, $4 }')
+    saml_nosign_inact=$(echo "$awk_out"  | awk -F'|' '$1=="AAA" && $2=="SAML_NOSIGN" && $3!="ACTIVE" { lbl=($3=="DISABLED"?"DISABLED VS":($3=="BYPASSED"?"BYPASSED":"UNBOUND/ORPHANED")); printf "%s [%s: %s]\n", $5, lbl, $4 }')
+    saml_norelay_act=$(echo "$awk_out"   | awk -F'|' '$1=="AAA" && $2=="SAML_NORELAY" && $3=="ACTIVE" { printf "%s [ACTIVE: %s]\n", $5, $4 }')
+    saml_norelay_inact=$(echo "$awk_out" | awk -F'|' '$1=="AAA" && $2=="SAML_NORELAY" && $3!="ACTIVE" { lbl=($3=="DISABLED"?"DISABLED VS":($3=="BYPASSED"?"BYPASSED":"UNBOUND/ORPHANED")); printf "%s [%s: %s]\n", $5, lbl, $4 }')
     vpn_nosta=$(echo "$awk_out"    | awk -F'|' '$1=="AAA" && $2=="VPN_NO_STA" {print $3}')
     if [ -n "$cfg_dir" ] && [ -d "$cfg_dir/loginschema" ]; then
         while IFS='|' read -r _ lsn lsf; do
@@ -969,50 +1192,73 @@ nsaudit() {
         vpx_notes="Cpuyield=${cy_val:-N/A}${vmx_cnt:+ | vmxnet3_intf=${vmx_cnt}}$([ "$vpx_yaml_777" -eq 1 ] && echo ' | [WARN: world-writable nsvpxparam.yaml]')"
     fi
 
-    # Populate scorecard findings (zero false-positive spam: keep info-only hints out of scorecard)
-    [ "$classic_cnt" -gt 0 ]      && sc_warn+=("Upgrade Blocker: $classic_cnt classic policy expression(s) in ns.conf (run 'nsaudit --upgrade')")
-    [ -n "$legacy_lics" ]         && sc_warn+=("Upgrade Blocker: legacy .lic file(s) present (blocks 14.1-66.x+ LAS migration)")
-    [ "$af_dupes" -gt 20 ]        && sc_crit+=("Analytics-Profile Config Loop: $af_dupes duplicate af_collector_rest_ lines in ns.conf (/var full & reboot-loop risk)")
-    [ "$af_coll" -gt 0 ] && [ "$af_dupes" -le 20 ] && sc_warn+=("Deprecated 'add appflow collector -transport rest' present (analytics-profile config-loop trigger)")
-    [ -n "$eisn_warn" ]           && sc_warn+=("$eisn_warn")
-    [ -n "$unbound_ssl" ]         && sc_crit+=("Active SSL/VPN vServer(s) missing certificate binding (run 'nsaudit --bindings')")
-    [ -n "$mand_ca_noca" ]        && sc_crit+=("Active SSL vServer(s) have Mandatory clientAuth with NO -CA bound (all handshakes fail with RST 9811)")
-    [ -n "$sni_nodef" ]           && sc_warn+=("SSL vServer(s) have -SNICert with NO default fallback cert")
-    [ -n "$undef_cert" ]          && sc_crit+=("Bound certKey(s) not defined in ns.conf")
-    [ -n "$empty_pass_ck" ]       && sc_crit+=("certKey(s) saved with literal empty passphrase \"\" (check 0-byte .nshostuuid / KEK fragments)")
-    [ -n "$missing_ssl_files" ]   && sc_crit+=("Cert/key file(s) referenced in ns.conf missing from nsconfig/ssl/")
-    [ -n "$usip_sp" ]             && sc_warn+=("Connection-reuse killer (CTX121974): -usip YES + -sp ON on service/serviceGroup")
-    [ "$excl_q0" -gt 0 ]          && sc_warn+=("Connection-reuse killer: exclusiveQuotaMaxClient 0 configured in ns.conf")
-    [ -n "$ssl_tcp_cip" ]         && sc_warn+=("SSL_TCP object(s) have -cip ENABLED (silently ignored on non-HTTP-aware SSL_TCP)")
-    [ -n "$ssl_br_smon" ]         && sc_warn+=("SSL_BRIDGE service/group bound to -secure YES / HTTPS monitor (handshake flap risk)")
-    [ -n "$redir_nodrop" ]        && sc_warn+=("HTTP redirect-only LB(s) lack -dropInvalidRequests ENABLED (non-HTTP PCB-pin NSB exhaustion risk)")
-    [ -n "$cs_miss" ]             && sc_warn+=("CS action(s) target missing/disabled LB vServer")
-    [ -n "$nf_deadend" ]          && sc_warn+=("nFactor dead-end: -nextFactor targets missing/empty policylabel (run 'nsaudit --aaa')")
-    [ -n "$admin_2fa_bad" ]       && sc_warn+=("Admin 2FA misconfiguration on bind system global (policylabel must be type RBA_REQ)")
-    [ -n "$admin_2fa_nonf" ]      && sc_warn+=("Admin RADIUS 2FA: RBA_REQ policylabel exists but bind system global has no -nextFactor")
-    [ "$spa_on" -eq 1 ]           && sc_warn+=("vpn parameter -securePrivateAccess ENABLED (causes 'Cannot complete your request' on 14.1 > 47.48 without SPA server)")
-    [ "$dtls_hvr_bad" -eq 1 ]     && sc_crit+=("DTLS DDoS Exposure (CTX289674): Dtls : ON with Hello Verify Request: disabled")
-    [ "$be_dtls12_off" -eq 1 ]    && sc_warn+=("Gateway Backend DTLS 1.2 is DISABLED in showcmds.txt (external HDX EDT falls back to TCP on modern SSL VDAs)")
-    [ "$weak_tls" -gt 0 ]         && sc_warn+=("$weak_tls active SSL object(s)/profile(s) permit SSLv3/TLS1.0/TLS1.1 (run 'nstls')")
-    [ -n "$ha_stay" ]             && sc_warn+=("HA node pinned to $ha_stay in ns.conf")
-    [ "$ha_pair" -eq 1 ] && [ "$ha_inc" -eq 0 ] && [ "$ts_over_nsip" -eq 1 ] && sc_warn+=("Secondary AppFlow export (-timeseriesovernsip ENABLED) on non-INC HA pair: verify collector is reachable over NSIP route (avoids SNIP ARP conflict)")
-    [ "$logact_c" -gt 0 ] && [ "$udef_sys" -eq 0 ] && sc_warn+=("Responder/Rewrite -logAction configured without -userDefinedAuditlog YES (custom syslog messages will not ship)")
-    [ -n "$snmp_yaml_warn" ]      && sc_warn+=("$snmp_yaml_warn")
-    [ "$usip_c" -gt 0 ] && [ "$pbr_c" -eq 0 ] && sc_warn+=("USIP enabled on $usip_c service(s) with 0 PBR rules (asymmetric routing risk)")
-    [ "$dsr_cnt" -gt 0 ] && [ "$mode_mbf" -eq 0 ] && sc_warn+=("DSR mode (-m mac) configured without MBF mode enabled")
-    [ -n "$saml_norelay" ]        && sc_warn+=("SAML action(s) missing -relaystateRule (post-CVE SAML break risk)")
-    [ -n "$missing_lschema" ]     && sc_warn+=("LoginSchema XML file(s) referenced in ns.conf missing from nsconfig/loginschema/")
-    [ "$cy_val" = "NO" ]          && sc_warn+=("VPX Cpuyield is set to NO (review hypervisor vCPU contention; consider -cpuyield YES)")
-    [ "$vpx_yaml_777" -eq 1 ]     && sc_warn+=("World-writable nsvpxparam.yaml (-rwxrwxrwx) detected in shell/ls_lRtrp.out")
+    # Build readable classic policy status breakdown
+    local cl_parts=""
+    [ "$cl_act" -gt 0 ] && cl_parts="active/bound: $cl_act"
+    [ "$cl_byp" -gt 0 ] && cl_parts="${cl_parts:+${cl_parts} | }bypassed: $cl_byp"
+    [ "$cl_dis" -gt 0 ] && cl_parts="${cl_parts:+${cl_parts} | }disabled vServer: $cl_dis"
+    [ "$cl_unb" -gt 0 ] && cl_parts="${cl_parts:+${cl_parts} | }unbound/orphaned: $cl_unb"
+
+    # Populate scorecard findings scoped to active MODE (--upgrade/--bindings/--aaa/--backup)
+    _sc_add() {
+        local sev="$1" sec="$2" msg="$3"
+        if [ "$MODE" = "all" ] || [ "$MODE" = "scorecard" ] || [ "$MODE" = "$sec" ]; then
+            [ "$sev" = "CRIT" ] && sc_crit+=("$msg") || sc_warn+=("$msg")
+        fi
+    }
+
+    if [ "$classic_cnt" -gt 0 ]; then
+        if [ "$cl_act" -gt 0 ]; then
+            _sc_add WARN upgrade "Upgrade Blocker: $classic_cnt classic policy expression(s) in ns.conf ($cl_parts -- run 'nsaudit --upgrade')"
+        else
+            _sc_add WARN upgrade "Cleanup: $classic_cnt classic policy expression(s) in ns.conf (0 active/bound | $cl_parts -- run 'nsaudit --upgrade')"
+        fi
+    fi
+    [ -n "$legacy_lics" ]         && _sc_add WARN upgrade "Upgrade Blocker: legacy .lic file(s) present (blocks 14.1-66.x+ LAS migration)"
+    [ "$af_dupes" -gt 20 ]        && _sc_add CRIT upgrade "Analytics-Profile Config Loop: $af_dupes duplicate af_collector_rest_ lines in ns.conf (/var full & reboot-loop risk)"
+    [ "$af_coll" -gt 0 ] && [ "$af_dupes" -le 20 ] && _sc_add WARN upgrade "Deprecated 'add appflow collector -transport rest' present (analytics-profile config-loop trigger)"
+    [ -n "$eisn_warn" ]           && _sc_add WARN upgrade "$eisn_warn"
+    [ "$weak_tls" -gt 0 ]         && _sc_add WARN upgrade "$weak_tls active SSL object(s)/profile(s) permit SSLv3/TLS1.0/TLS1.1 (run 'nstls')"
+
+    [ -n "$unbound_ssl" ]         && _sc_add CRIT bindings "Active SSL/VPN vServer(s) missing certificate binding (run 'nsaudit --bindings')"
+    [ -n "$mand_ca_noca" ]        && _sc_add CRIT bindings "Active SSL vServer(s) have Mandatory clientAuth with NO -CA bound (all handshakes fail with RST 9811)"
+    [ -n "$sni_nodef" ]           && _sc_add WARN bindings "SSL vServer(s) have -SNICert with NO default fallback cert"
+    [ -n "$undef_cert" ]          && _sc_add CRIT bindings "Bound certKey(s) not defined in ns.conf"
+    [ -n "$empty_pass_ck" ]       && _sc_add CRIT bindings "certKey(s) saved with literal empty passphrase \"\" (check 0-byte .nshostuuid / KEK fragments)"
+    [ -n "$missing_ssl_files" ]   && _sc_add CRIT bindings "Cert/key file(s) referenced in ns.conf missing from nsconfig/ssl/"
+    [ -n "$usip_sp" ]             && _sc_add WARN bindings "Connection-reuse killer (CTX121974): -usip YES + -sp ON on service/serviceGroup"
+    [ "$excl_q0" -gt 0 ]          && _sc_add WARN bindings "Connection-reuse killer: exclusiveQuotaMaxClient 0 configured in ns.conf"
+    [ -n "$ssl_tcp_cip" ]         && _sc_add WARN bindings "SSL_TCP object(s) have -cip ENABLED (silently ignored on non-HTTP-aware SSL_TCP)"
+    [ -n "$ssl_br_smon" ]         && _sc_add WARN bindings "SSL_BRIDGE service/group bound to -secure YES / HTTPS monitor (handshake flap risk)"
+    [ -n "$redir_nodrop" ]        && _sc_add WARN bindings "HTTP redirect-only LB(s) lack -dropInvalidRequests ENABLED (non-HTTP PCB-pin NSB exhaustion risk)"
+    [ -n "$cs_miss" ]             && _sc_add WARN bindings "CS action(s) target missing/disabled LB vServer"
+
+    [ -n "$nf_deadend" ]          && _sc_add WARN aaa "nFactor dead-end: -nextFactor targets missing/empty policylabel (run 'nsaudit --aaa')"
+    [ -n "$admin_2fa_bad" ]       && _sc_add WARN aaa "Admin 2FA misconfiguration on bind system global (policylabel must be type RBA_REQ)"
+    [ -n "$admin_2fa_nonf" ]      && _sc_add WARN aaa "Admin RADIUS 2FA: RBA_REQ policylabel exists but bind system global has no -nextFactor"
+    [ "$spa_on" -eq 1 ]           && _sc_add WARN aaa "vpn parameter -securePrivateAccess ENABLED (causes 'Cannot complete your request' on 14.1 > 47.48 without SPA server)"
+    [ "$dtls_hvr_bad" -eq 1 ]     && _sc_add CRIT aaa "DTLS DDoS Exposure (CTX289674): Dtls : ON with Hello Verify Request: disabled"
+    [ "$be_dtls12_off" -eq 1 ]    && _sc_add WARN aaa "Gateway Backend DTLS 1.2 is DISABLED in showcmds.txt (external HDX EDT falls back to TCP on modern SSL VDAs)"
+    [ -n "$saml_norelay_act" ]    && _sc_add WARN aaa "Active SAML action(s) missing -relaystateRule (post-CVE SAML break risk)"
+    [ -n "$missing_lschema" ]     && _sc_add WARN aaa "LoginSchema XML file(s) referenced in ns.conf missing from nsconfig/loginschema/"
+
+    [ -n "$ha_stay" ]             && _sc_add WARN backup "HA node pinned to $ha_stay in ns.conf"
+    [ "$ha_pair" -eq 1 ] && [ "$ha_inc" -eq 0 ] && [ "$ts_over_nsip" -eq 1 ] && _sc_add WARN backup "Secondary AppFlow export (-timeseriesovernsip ENABLED) on non-INC HA pair: verify collector is reachable over NSIP route (avoids SNIP ARP conflict)"
+    [ "$logact_c" -gt 0 ] && [ "$udef_sys" -eq 0 ] && _sc_add WARN backup "Responder/Rewrite -logAction configured without -userDefinedAuditlog YES (custom syslog messages will not ship)"
+    [ -n "$snmp_yaml_warn" ]      && _sc_add WARN backup "$snmp_yaml_warn"
+    [ "$usip_c" -gt 0 ] && [ "$pbr_c" -eq 0 ] && _sc_add WARN backup "USIP enabled on $usip_c service(s) with 0 PBR rules (asymmetric routing risk)"
+    [ "$dsr_cnt" -gt 0 ] && [ "$mode_mbf" -eq 0 ] && _sc_add WARN backup "DSR mode (-m mac) configured without MBF mode enabled"
+    [ "$cy_val" = "NO" ]          && _sc_add WARN backup "VPX Cpuyield is set to NO (review hypervisor vCPU contention; consider -cpuyield YES)"
+    [ "$vpx_yaml_777" -eq 1 ]     && _sc_add WARN backup "World-writable nsvpxparam.yaml (-rwxrwxrwx) detected in shell/ls_lRtrp.out"
 
     if [ -n "$l2_findings" ]; then
         local lsev lmsg
         while IFS='|' read -r lsev lmsg; do
             [ -z "$lmsg" ] && continue
-            [ "$lsev" = "CRIT" ] && sc_crit+=("$lmsg")
-            [ "$lsev" = "WARN" ] && sc_warn+=("$lmsg")
+            _sc_add "$lsev" backup "$lmsg"
         done <<< "$l2_findings"
     fi
+    unset -f _sc_add
 
     # --- SCORECARD MODE (machine-readable for nstriage) ---
     if [ "$MODE" = "scorecard" ]; then
@@ -1036,8 +1282,16 @@ nsaudit() {
         if [ "$MODE" = "all" ] || [ "$MODE" = "upgrade" ]; then
             echo -e "\n\e[1;36m[1. Upgrade Readiness, Classic Policy & Config-Loop Blockers]:\e[0m"
             if [ "$classic_cnt" -gt 0 ]; then
-                echo -e "\e[33m  [WARNING] $classic_cnt classic policy expression(s)/command(s) found (deprecated/removed in 13.1/14.1 -- convert via NSPEPI):\e[0m"
-                echo "$awk_out" | awk -F'|' '$1=="UPG_EX" && $2=="CLASSIC" { sub(/^UPG_EX\|CLASSIC\|/, ""); printf "    - %s\n", substr($0, 1, 140) }'
+                echo -e "\e[33m  [WARNING] $classic_cnt classic policy expression(s)/command(s) found ($cl_parts -- convert active ones via NSPEPI):\e[0m"
+                echo "$awk_out" | awk -F'|' '
+                    $1=="UPG_EX" && $2=="CLASSIC" {
+                        st = $3; cx = $4
+                        line = $0; sub(/^UPG_EX\|CLASSIC\|[^|]*\|[^|]*\|/, "", line)
+                        lbl = (st == "ACTIVE") ? "ACTIVE: " cx : ((st == "BYPASSED") ? "BYPASSED: " cx : ((st == "DISABLED") ? "DISABLED VS: " cx : "UNBOUND/ORPHANED"))
+                        printf "    - [%s] %s\n", lbl, substr(line, 1, 130)
+                    }
+                '
+                [ "$classic_cnt" -gt 12 ] && echo "    ... ($((classic_cnt - 12)) additional classic policy line(s) omitted)"
             else
                 echo "  -> Classic Policies : Clean (0 classic policy blockers matched)."
             fi
@@ -1055,7 +1309,7 @@ nsaudit() {
             [ "$ssl_dp" -eq 1 ] && echo "  -> SSL Default Prof : ENABLED" || echo "  -> SSL Default Prof : Not explicitly enabled (legacy SSL defaults active)"
             [ "$weak_tls" -gt 0 ] && echo -e "\e[33m  -> Legacy TLS       : $weak_tls active SSL object(s)/profile(s) permit SSLv3/TLS1.0/TLS1.1 (run 'nstls')\e[0m" || echo "  -> Legacy TLS       : Clean"
             [ -n "$eisn_warn" ] && echo -e "\e[33m  -> [WARNING] EISN   : $eisn_warn\e[0m"
-            [ -n "$auth_classic_note" ] && echo "  -> Classic Primary  : Verified${auth_classic_note}"
+            [ -n "$auth_classic_note" ] && echo "  -> Show Classic     : Cached${auth_classic_note}"
             [ "$cluster_cnt" -gt 0 ] && echo "  -> Cluster          : ACTIVE ($cluster_cnt instance line(s))"
         fi
 
@@ -1089,9 +1343,12 @@ nsaudit() {
             else
                 echo "  -> No VPN/AAA policy bindings found in ns.conf."
             fi
-            [ -n "$ldap_plain" ]      && { echo -e "\e[33m  [WARNING] Plaintext LDAP action(s) (no SSL/TLS or port 636):\e[0m"; echo "$ldap_plain" | sed 's/^/    - /'; }
-            [ -n "$saml_nosign" ]     && { echo -e "\e[33m  [WARNING] SAML action(s) missing -samlSigningCertName:\e[0m"; echo "$saml_nosign" | sed 's/^/    - /'; }
-            [ -n "$saml_norelay" ]    && { echo -e "\e[33m  [WARNING] SAML action(s) missing -relaystateRule:\e[0m"; echo "$saml_norelay" | sed 's/^/    - /'; }
+            [ -n "$ldap_plain_act" ]     && { echo -e "\e[33m  [WARNING] Plaintext LDAP action(s) (no SSL/TLS or port 636):\e[0m"; echo "$ldap_plain_act" | sed 's/^/    - /'; }
+            [ -n "$ldap_plain_inact" ]   && { echo "  [INFO] Plaintext LDAP action(s) (no active binding -- cleanup only):"; echo "$ldap_plain_inact" | sed 's/^/    - /'; }
+            [ -n "$saml_nosign_act" ]    && { echo -e "\e[33m  [WARNING] SAML action(s) missing -samlSigningCertName:\e[0m"; echo "$saml_nosign_act" | sed 's/^/    - /'; }
+            [ -n "$saml_nosign_inact" ]  && { echo "  [INFO] SAML action(s) missing -samlSigningCertName (no active binding -- cleanup only):"; echo "$saml_nosign_inact" | sed 's/^/    - /'; }
+            [ -n "$saml_norelay_act" ]   && { echo -e "\e[33m  [WARNING] SAML action(s) missing -relaystateRule:\e[0m"; echo "$saml_norelay_act" | sed 's/^/    - /'; }
+            [ -n "$saml_norelay_inact" ] && { echo "  [INFO] SAML action(s) missing -relaystateRule (no active binding -- cleanup only):"; echo "$saml_norelay_inact" | sed 's/^/    - /'; }
             [ -n "$vpn_nosta" ]       && { echo -e "\e[33m  [NOTE] Active VPN vServer(s) with no -staServer bound:\e[0m"; echo "$vpn_nosta" | sed 's/^/    - /'; }
             [ -n "$missing_lschema" ] && { echo -e "\e[33m  [WARNING] Missing LoginSchema XML file(s):\e[0m"; echo "$missing_lschema" | sed 's/^/    - /'; }
             [ -n "$nf_deadend" ]      && { echo -e "\e[33m  [WARNING] nFactor dead-end policylabel(s):\e[0m"; echo "$nf_deadend" | sed 's/^/    - /'; }
@@ -1186,13 +1443,17 @@ nsaudit() {
         fi
 
         echo -e "\n-----------------------------------------------------------------------"
+        local sum_scope=""
+        [ "$MODE" != "all" ] && sum_scope=" (--$MODE)"
         if [ ${#sc_crit[@]} -eq 0 ] && [ ${#sc_warn[@]} -eq 0 ]; then
-            echo -e "\e[32m  [NSAUDIT SUMMARY: ALL CLEAR] Zero static config blockers flagged.\e[0m"
+            echo -e "\e[32m  [NSAUDIT SUMMARY${sum_scope}: ALL CLEAR] Zero static config blockers flagged.\e[0m"
         else
+            [ -n "$sum_scope" ] && echo "  [NSAUDIT SUMMARY${sum_scope}]:"
             local item
             for item in "${sc_crit[@]}"; do echo -e "\e[31m  [CRITICAL] $item\e[0m"; done
             for item in "${sc_warn[@]}"; do echo -e "\e[33m  [WARNING]  $item\e[0m"; done
         fi
+        [ -n "$sum_scope" ] && echo "  [NOTE] Summary scoped to --$MODE only (run 'nsaudit' for all 4 sections)."
         echo ""
     } | _nspage
 }
