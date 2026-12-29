@@ -33,6 +33,53 @@ _ns_sort_v() {
     sort -V 2>/dev/null || sort
 }
 
+# Internal helper: dynamic pipe-table formatter (FreeBSD One True Awk safe)
+# Usage: _ns_align_pipe ["COL1|COL2|..."]  (reads tab-delimited rows on stdin)
+_ns_align_pipe() {
+    local hdr="${1:-}"
+    awk -F'\t' -v hdr="$hdr" '
+        function dashes(n,    s, i) {
+            s = ""; for (i = 0; i < n; i++) s = s "-"
+            return s
+        }
+        BEGIN {
+            ncols = 0; nrows = 0
+            if (hdr != "") {
+                ncols = split(hdr, h, "|")
+                for (c = 1; c <= ncols; c++) w[c] = length(h[c])
+            }
+        }
+        NF > 0 {
+            nrows++
+            if (NF > ncols) ncols = NF
+            for (c = 1; c <= NF; c++) {
+                cell[nrows, c] = $c
+                if (length($c) > w[c]) w[c] = length($c)
+            }
+        }
+        END {
+            if (nrows == 0) exit 0
+            if (hdr != "") {
+                printf "  "
+                for (c = 1; c <= ncols; c++) {
+                    if (c < ncols) { f = sprintf("%%-%ds | ", w[c]); printf f, h[c] }
+                    else printf "%s\n", h[c]
+                }
+                tot = (ncols - 1) * 3
+                for (c = 1; c <= ncols; c++) tot += w[c]
+                printf "  %s\n", dashes(tot)
+            }
+            for (r = 1; r <= nrows; r++) {
+                printf "  "
+                for (c = 1; c <= ncols; c++) {
+                    if (c < ncols) { f = sprintf("%%-%ds | ", w[c]); printf f, cell[r, c] }
+                    else printf "%s\n", cell[r, c]
+                }
+            }
+        }
+    '
+}
+
 # Internal helper: strict core/crash dump filter for directory_listing.txt (excludes newnslog/pitboss_policy/support.tgz)
 _ns_filter_core_listing() {
     awk '
@@ -578,9 +625,22 @@ nsips() {
                 else if (index(ip, ":") > 0 && port != "") target = "[" ip "]:" port
                 else if (port != "") target = ip ":" port
                 else target = ip
-                printf "  - %-38s [%-4s / %-7s] -> %s%s\n", name, type, proto, target, state
+                printf "%s\t%s\t%s\t%s%s\n", name, type, proto, target, state
             }
-        ' "$CONF" | sort -u | grep -i -- "${FILTER:-.}" | _nspage
+        ' "$CONF" | sort -u | grep -i -- "${FILTER:-.}" | awk -F'\t' '
+            NF >= 4 {
+                n++
+                r1[n]=$1; r2[n]=$2; r3[n]=$3; r4[n]=$4
+                if (length($1) > w1) w1 = length($1)
+                if (length($2) > w2) w2 = length($2)
+                if (length($3) > w3) w3 = length($3)
+            }
+            END {
+                if (n == 0) exit 0
+                fmt = sprintf("  - %%-%ds [%%-%ds / %%-%ds] -> %%s\n", w1, w2, w3)
+                for (i = 1; i <= n; i++) printf fmt, r1[i], r2[i], r3[i], r4[i]
+            }
+        ' | _nspage
         return 0
     fi
 
@@ -753,9 +813,22 @@ nsips() {
             else if (index(ip, ":") > 0 && port != "") target = "[" ip "]:" port
             else if (port != "") target = ip ":" port
             else target = ip
-            printf "  - %-38s [%-4s / %-7s] -> %s\n", name, type, proto, target
+            printf "%s\t%s\t%s\t%s\n", name, type, proto, target
         }
-    ' "$CONF" | sort -u
+    ' "$CONF" | sort -u | awk -F'\t' '
+        NF >= 4 {
+            n++
+            r1[n]=$1; r2[n]=$2; r3[n]=$3; r4[n]=$4
+            if (length($1) > w1) w1 = length($1)
+            if (length($2) > w2) w2 = length($2)
+            if (length($3) > w3) w3 = length($3)
+        }
+        END {
+            if (n == 0) exit 0
+            fmt = sprintf("  - %%-%ds [%%-%ds / %%-%ds] -> %%s\n", w1, w2, w3)
+            for (i = 1; i <= n; i++) printf fmt, r1[i], r2[i], r3[i], r4[i]
+        }
+    '
 
     if [ -s "$_NS_ROOT/shell/gslb_running_config.conf" ]; then
         local gcnt
@@ -788,10 +861,22 @@ nsips() {
                     if (k[1] == s) plist = plist (plist ? ", " : "") k[2]
                 }
                 if (plist == "") plist = "unused"
-                printf "  - %-42s -> %-26s [Ports: %s]\n", s, srv_ip[s], plist
+                printf "%s\t%s\t%s\n", s, srv_ip[s], plist
             }
         }
-    ' "$CONF" | sort -u | _nspage
+    ' "$CONF" | sort -u | awk -F'\t' '
+        NF >= 3 {
+            n++
+            r1[n]=$1; r2[n]=$2; r3[n]=$3
+            if (length($1) > w1) w1 = length($1)
+            if (length($2) > w2) w2 = length($2)
+        }
+        END {
+            if (n == 0) exit 0
+            fmt = sprintf("  - %%-%ds -> %%-%ds [Ports: %%s]\n", w1, w2)
+            for (i = 1; i <= n; i++) printf fmt, r1[i], r2[i], r3[i]
+        }
+    ' | _nspage
 }
 
 nslist() {
@@ -928,9 +1013,9 @@ nslist() {
                 else if (index(ip, ":") > 0 && port != "") target = "[" ip "]:" port
                 else if (port != "") target = ip ":" port
                 else target = ip
-                printf "  %-4s | %-38s | %-7s | %s%s\n", type, name, proto, target, state
+                printf "%s\t%s\t%s\t%s%s\n", type, name, proto, target, state
             }
-        ' "$CONF" | sort -u | grep -i -- "${FILTER:-.}" | _nspage
+        ' "$CONF" | sort -u | grep -i -- "${FILTER:-.}" | _ns_align_pipe "TYPE|NAME|PROTO|TARGET" | _nspage
     fi
 
     if [ "$MODE" = "all" ] || [ "$MODE" = "services" ]; then
@@ -950,14 +1035,14 @@ nslist() {
             /^add service / {
                 gsub(/\r/, ""); nt = parse_tokens($0, t)
                 state = ($0 ~ /-state DISABLED/) ? " [DISABLED]" : ""
-                printf "  %-38s | %-7s | %s:%s%s\n", t[3], t[5], t[4], t[6], state
+                printf "%s\t%s\t%s:%s%s\n", t[3], t[5], t[4], t[6], state
             }
             /^add gslb service / {
                 gsub(/\r/, ""); nt = parse_tokens($0, t)
                 state = ($0 ~ /-state DISABLED/) ? " [DISABLED]" : ""
-                printf "  %-38s | GSLB/%-4s | %s:%s%s\n", t[4], t[6], t[5], t[7], state
+                printf "%s\tGSLB/%s\t%s:%s%s\n", t[4], t[6], t[5], t[7], state
             }
-        ' "$CONF" | sort -u | grep -i -- "${FILTER:-.}" | _nspage
+        ' "$CONF" | sort -u | grep -i -- "${FILTER:-.}" | _ns_align_pipe "NAME|PROTO|TARGET" | _nspage
     fi
 
     if [ "$MODE" = "all" ] || [ "$MODE" = "groups" ]; then
@@ -981,10 +1066,10 @@ nslist() {
                 for (g in all_sg) {
                     cnt = (g in sg_cnt) ? sg_cnt[g] : 0
                     pt  = (g in sg_ports) ? ":" sg_ports[g] : ""
-                    printf "  %-38s | %-7s | Members: %-2d (Port%s)%s\n", g, sg[g], cnt, pt, sg_state[g]
+                    printf "%s\t%s\tMembers: %d (Port%s)%s\n", g, sg[g], cnt, pt, sg_state[g]
                 }
             }
-        ' "$CONF" | sort -u | grep -i -- "${FILTER:-.}" | _nspage
+        ' "$CONF" | sort -u | grep -i -- "${FILTER:-.}" | _ns_align_pipe "NAME|PROTO|MEMBERS" | _nspage
     fi
     echo ""
 }
@@ -2296,9 +2381,9 @@ nscerts() {
                     else if (t[i] == "-key") kf = t[i+1]
                     else if (t[i] == "-inform") fm = " [" t[i+1] "]"
                 }
-                printf "  %-34s | cert=%s | key=%s%s\n", cn, cf, kf, fm
+                printf "%s\tcert=%s\tkey=%s%s\n", cn, cf, kf, fm
             }
-        ' "$CONF" 2>/dev/null | grep -i -- "${FILTER:-.}")
+        ' "$CONF" 2>/dev/null | grep -i -- "${FILTER:-.}" | _ns_align_pipe)
         [ -n "$CK_DEFS" ] && echo "$CK_DEFS" || echo "  -> None matched."
 
         echo -e "\n\e[1m[Certificate Chains (link ssl certKey)]:\e[0m"
@@ -2339,10 +2424,21 @@ nscerts() {
                 if ($0 ~ /-SNICert/) extra = extra " [SNICert]"
                 if ($0 ~ /-CA/)      extra = extra " [CA]"
                 for (i=1; i<nt; i++) {
-                    if (t[i] == "-certkeyName") printf "  %-14s %-35s -> %s%s\n", "[" t[3] "]", t[4], t[i+1], extra
+                    if (t[i] == "-certkeyName") printf "[%s]\t%s\t%s%s\n", t[3], t[4], t[i+1], extra
                 }
             }
-        ' "$CONF" 2>/dev/null | grep -i -- "${FILTER:-.}")
+        ' "$CONF" 2>/dev/null | grep -i -- "${FILTER:-.}" | awk -F'\t' '
+            NF >= 3 {
+                n++; r1[n]=$1; r2[n]=$2; r3[n]=$3
+                if (length($1) > w1) w1 = length($1)
+                if (length($2) > w2) w2 = length($2)
+            }
+            END {
+                if (n == 0) exit 0
+                fmt = sprintf("  %%-%ds %%-%ds -> %%s\n", w1, w2)
+                for (i = 1; i <= n; i++) printf fmt, r1[i], r2[i], r3[i]
+            }
+        ')
         [ -n "$C_BINDS" ] && echo "$C_BINDS" || echo "  -> None matched."
 
         unset -f _show_chain_and_bindings
@@ -2391,10 +2487,21 @@ nscerts() {
                 gsub(/\r/, "")
                 nt = parse_tokens($0, t)
                 for (i=1; i<nt; i++) {
-                    if (t[i] == "-certkeyName") printf "  %-14s %-35s -> %s\n", "[" t[3] "]", t[4], t[i+1]
+                    if (t[i] == "-certkeyName") printf "[%s]\t%s\t%s\n", t[3], t[4], t[i+1]
                 }
             }
-        ' "$CONF" 2>/dev/null | grep -i -- "${FILTER:-.}")
+        ' "$CONF" 2>/dev/null | grep -i -- "${FILTER:-.}" | awk -F'\t' '
+            NF >= 3 {
+                n++; r1[n]=$1; r2[n]=$2; r3[n]=$3
+                if (length($1) > w1) w1 = length($1)
+                if (length($2) > w2) w2 = length($2)
+            }
+            END {
+                if (n == 0) exit 0
+                fmt = sprintf("  %%-%ds %%-%ds -> %%s\n", w1, w2)
+                for (i = 1; i <= n; i++) printf fmt, r1[i], r2[i], r3[i]
+            }
+        ')
         [ -n "$BINDS" ] && echo "$BINDS" || echo "  -> None found."
         return 0
     fi
