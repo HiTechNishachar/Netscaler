@@ -83,7 +83,7 @@ As of `v3.5+`, the loader is **default-restricted**—only the toolkit owner and
    ```
 2. **Colleague adds one line** to their own `~/.bashrc` (zero files copied):
    ```bash
-   source /home/<owner_username>/.ns_toolkit/load_toolkit.sh
+   source /home/CITRITE/<owner_username>/.ns_toolkit/load_toolkit.sh
    ```
 Every time you run `nsupdate`, your allowlisted colleagues get the update automatically on their next login (or via `nsreload`) while `.access_allow` and `.usage_logs/` stay preserved.
 
