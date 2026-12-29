@@ -1830,6 +1830,48 @@ EOF
         FAIL=$((FAIL + 1))
     fi
 
+    # Assert 73: v3.6-v6 nsaudit active/bypassed/disabled/unbound classic & SAML classification, \" escaped quotes & mode-scoped summary
+    V36_AUD="$TMP_BASE/101980309/collector_P_10.90.32.154_23Dec2026_15_37"
+    mkdir -p "$V36_AUD"/{nsconfig,shell}
+    cat << 'EOF' > "$V36_AUD/nsconfig/ns.conf"
+#NS14.1 Build 73.37
+set ns config -IPAddress 10.90.32.154 -netmask 255.255.255.0
+add service svc_u 10.90.1.5 HTTP 80 -usip YES
+add audit syslogAction sy_act 10.90.10.146 -serverPort 10091 -logLevel ALL -userDefinedAuditlog YES
+add audit syslogPolicy SY_CL ns_true sy_act
+add authentication ldapAction ld_srv -serverIP 10.90.10.90 -serverPort 636 -ldapBindDn "CN=ADC\\, Ser,DC=corp" -secType SSL
+add authentication ldapPolicy GW_LD_CL NS_TRUE ld_srv
+add authentication samlAction SA_ORPH -samlIdPCertName IDP -samlRedirectUrl "https://idp.example/adfs"
+add authentication samlAction SA_ACT -samlIdPCertName IDP -samlRedirectUrl "https://idp.example/adfs2"
+add authentication samlAction SA_DIS -samlIdPCertName IDP -samlRedirectUrl "https://idp.example/adfs3"
+add authentication samlAction SA_OK -samlIdPCertName IDP -samlSigningCertName sc1 -samlRedirectUrl "https://idp.example/ok" -relaystateRule "AAA.LOGIN.RELAYSTATE.EQ(\"https://gw.example/\") || (AAA.LOGIN.RELAYSTATE.LENGTH.EQ(0) && HTTP.REQ.HOSTNAME.EQ(\"gw.example\"))"
+add authentication samlPolicy SP_CL_ORPH NS_TRUE SA_ORPH
+add authentication Policy P_ACT -rule true -action SA_ACT
+add authentication Policy P_DIS -rule true -action SA_DIS
+add authentication Policy P_OK -rule true -action SA_OK
+add authentication policylabel pl_act -loginSchema LSCHEMA_INT
+bind authentication policylabel pl_act -policyName P_ACT -priority 100 -gotoPriorityExpression END
+add authentication vserver aaa_act SSL 0.0.0.0 0
+bind authentication vserver aaa_act -policy P_OK -priority 100 -nextFactor pl_act
+add authentication vserver aaa_dis SSL 0.0.0.0 0
+bind authentication vserver aaa_dis -policy P_DIS -priority 100 -gotoPriorityExpression END
+add authentication authnProfile ap_act -authnVsName aaa_act
+add authentication authnProfile ap_dis -authnVsName aaa_dis
+add vpn vserver gw_up SSL 192.0.2.10 443 -authnProfile ap_act
+add vpn vserver gw_dn SSL 192.0.2.11 443 -state DISABLED -authnProfile ap_dis
+bind system global SY_CL -priority 100
+bind vpn global -policyName GW_LD_CL -priority 100
+EOF
+    out_a73_upg=$(bash +m -i -c "_NS_QUIET_LOAD=1 source '$TK_ISO/load_toolkit.sh' >/dev/null 2>&1; cd '$V36_AUD' && nsaudit --upgrade" </dev/null 2>&1)
+    out_a73_aaa=$(bash +m -i -c "_NS_QUIET_LOAD=1 source '$TK_ISO/load_toolkit.sh' >/dev/null 2>&1; cd '$V36_AUD' && nsaudit --aaa" </dev/null 2>&1)
+    if echo "$out_a73_upg" | grep -q "active/bound: 1 | bypassed: 1 | unbound/orphaned: 1" && echo "$out_a73_upg" | grep -q "\[ACTIVE: system global\].*SY_CL" && echo "$out_a73_upg" | grep -q "\[BYPASSED: vpn global (bypassed by -authnProfile)\].*GW_LD_CL" && echo "$out_a73_upg" | grep -q "\[UNBOUND/ORPHANED\].*SP_CL_ORPH" && ! echo "$out_a73_upg" | grep -q "USIP enabled" && ! echo "$out_a73_upg" | grep -q "relaystateRule" && echo "$out_a73_upg" | grep -q "scoped to --upgrade only" && echo "$out_a73_aaa" | grep -q "SA_ACT \[ACTIVE: label:pl_act via P_ACT\]" && echo "$out_a73_aaa" | grep -q "SA_DIS \[DISABLED VS:" && echo "$out_a73_aaa" | grep -q "SA_ORPH \[UNBOUND/ORPHANED:" && ! echo "$out_a73_aaa" | grep -q "SA_OK" && ! echo "$out_a73_aaa" | grep -q "Upgrade Blocker:" && ! echo "$out_a73_aaa" | grep -q "USIP enabled"; then
+        echo "[PASS] [V36-NSAUDIT-CLASSIFY-SCOPE] nsaudit split active/bypassed/disabled/unbound classic & SAML (incl. nFactor label & \\\" escape) and scoped --upgrade/--aaa summaries."
+        PASS=$((PASS + 1))
+    else
+        echo "[FAIL] [V36-NSAUDIT-CLASSIFY-SCOPE] nsaudit active/bypassed/unbound classification or mode-scoped summary failed!"
+        FAIL=$((FAIL + 1))
+    fi
+
     echo -e "\n================================================================================"
     echo "DRY-RUN SUMMARY: PASS=$PASS | FAIL=$FAIL | SKIP=$SKIP"
     echo "================================================================================"
