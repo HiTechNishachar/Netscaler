@@ -1,0 +1,63 @@
+================================================================================
+NETSCALER MODULAR TOOLKIT v3.6 -- END-TO-END DRY-RUN REPORT
+Loader Script : ./load_toolkit.sh
+Toolkit Dir   : /home/bard
+Generated At  : Tue Dec 29 15:09:59 UTC 2026
+================================================================================
+
+=== [PHASE 0: STATIC HYGIENE GATES (ALL MODULES)] ===
+[PASS] Static hygiene OK: load_toolkit.sh
+[PASS] Static hygiene OK: 00_core.sh
+[PASS] Static hygiene OK: 10_adc_tools.sh
+[PASS] Static hygiene OK: 15_config_audit.sh
+[PASS] Static hygiene OK: 18_gw_cvad.sh
+[PASS] Static hygiene OK: 20_mps_tools.sh
+[PASS] Static hygiene OK: 30_triage_engine.sh
+[PASS] Static hygiene OK: 90_help.sh
+
+=== [PHASE 1: FRIEND-HOME LOADER, NSCHECK, HELP & REMOVALS] ===
+[PASS] [LOADER] nscheck
+[PASS] [HELP] nsusage
+[PASS] [HELP] nsusage workflow
+[PASS] [HELP] lcsh
+[PASS] [REMOVED] nstriage_save cleanly absent
+
+=== [PHASE 2: 5-WAY DETECTION MATRIX] ===
+[PASS] [DETECT] _ns_detect_type '/tmp/ns_dryrun_v3.b5k6m0/upload/ftp/101999999/collector_P_10.10.1.10_24Dec2026_12_00'
+[PASS] [DETECT] _ns_detect_type '/tmp/ns_dryrun_v3.b5k6m0/upload/ftp/101999999/collector_P_10.10.1.20_24Dec2026_12_00'
+[PASS] [DETECT] _ns_detect_type '/tmp/ns_dryrun_v3.b5k6m0/upload/ftp/101999999/SDX_10.10.1.30_24Dec2026_12_00_00'
+[PASS] [DETECT] _ns_detect_type '/tmp/ns_dryrun_v3.b5k6m0/upload/ftp/101999999/NetScaler_Console_10.10.1.40_14.1_24Dec2026.mps'
+[PASS] [DETECT] _ns_detect_type '/tmp/ns_dryrun_v3.b5k6m0/upload/ftp/101999999/NetScaler_ADM_Agent_cloud_10.10.1.50_24Dec2026_12_00_00'
+
+=== [PHASE 3: ADC COMMANDS] ===
+[PASS] [ADC] nsctx
+[PASS] [ADC] sysinfo
+[PASS] [ADC] nsips
+[PASS] [ADC] nsips -v
+[PASS] [ADC] nsips -s
+[PASS] [ADC] nsips -w vs_app
+[PASS] [ADC] nslist
+[PASS] [ADC] nscerts
+[PASS] [ADC] nscerts -e
+[PASS] [ADC] nscerts -b
+[PASS] [ADC] nsha
+[PASS] [ADC] nslic
+[PASS] [ADC] nsdiff -q
+[PASS] [ADC] nsdiff -f
+[PASS] [ADC] nssec
+[PASS] [ADC] nsps
+[PASS] [ADC] nsroute
+[PASS] [ADC] nscrashes
+[PASS] [ADC] nsboot
+[PASS] [ADC] nsnotice
+[PASS] [ADC] nswaf
+[PASS] [ADC] nsauth
+[PASS] [ADC] nsvpn
+[PASS] [ADC] nshttp
+[PASS] [ADC] nsapi
+[PASS] [ADC] nsoffline
+[PASS] [ADC] nstime 'Dec 24'
+[PASS] [ADC] allnewnslog event
+[PASS] [ADC] mpstelem
+[PASS] [ADC] nstriage -q
+[PASS] [ADC] nsshow -f --noprompt
