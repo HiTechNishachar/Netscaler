@@ -594,7 +594,30 @@ nsgw() {
             gw_tls_rows=$(_ns_ssl_tls_matrix "" "$CONF" "$SHOWCMDS" 2>/dev/null | grep -E '^(VPN_VS|AUTHENTICATION_VS|LB_VS|SVC|SG)\|' | head -n 12)
             if [ -n "$gw_tls_rows" ]; then
                 echo -e "\n  [Effective TLS Versions (3-Tier Resolver: Live -> Profile -> Default -> Legacy)]:"
-                echo "$gw_tls_rows" | awk -F'|' '{ printf "    %-17s %-26s | TLS=%-22s | Profile=%s (%s)\n", $1, substr($2,1,26), $4, $3, $7 }'
+                echo "$gw_tls_rows" | awk -F'|' '
+                    function trunc(s, maxw) {
+                        if (maxw > 0 && length(s) > maxw) return substr(s, 1, maxw - 2) ".."
+                        return s
+                    }
+                    function short_role(r) {
+                        if (r == "AUTHENTICATION_VS") return "AUTH_VS"
+                        if (r == "SERVICE")           return "SVC"
+                        if (r == "SERVICEGROUP")      return "SG"
+                        return r
+                    }
+                    BEGIN { w1=0; w2=0; w4=0; n=0 }
+                    {
+                        n++
+                        r1[n] = short_role($1); r2[n] = trunc($2, 32); r3[n] = trunc($3, 32); r4[n] = $4; r7[n] = $7
+                        if (length(r1[n]) > w1) w1 = length(r1[n])
+                        if (length(r2[n]) > w2) w2 = length(r2[n])
+                        if (length(r4[n]) > w4) w4 = length(r4[n])
+                    }
+                    END {
+                        fmt = sprintf("    %%-%ds  %%-%ds | TLS=%%-%ds | Profile=%%s (%%s)\n", w1, w2, w4)
+                        for (i = 1; i <= n; i++) printf fmt, r1[i], r2[i], r4[i], r3[i], r7[i]
+                    }
+                '
             fi
         fi
 
