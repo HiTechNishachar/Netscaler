@@ -2205,12 +2205,58 @@ nscerts() {
 
     if [ "$MODE" = "tls" ]; then
         echo -e "\e[90m[Source]: ${CONF:-N/A}${SHOWCMDS:+ + live showcmds.txt}\e[0m\n"
-        printf "  \e[1m%-8s | %-30s | %-26s | %-24s | %-16s | %-8s | %s\e[0m\n" "ROLE" "NAME" "PROFILE" "EFFECTIVE TLS" "CIPHERS" "SNI/HSTS" "SRC"
-        echo "  ----------------------------------------------------------------------------------------------------------------------------------"
         local tm_out
         tm_out=$(_ns_ssl_tls_matrix "$FILTER" "$CONF" "$SHOWCMDS")
         if [ -n "$tm_out" ]; then
-            echo "$tm_out" | awk -F'|' '{ printf "  %-8s | %-30s | %-26s | %-24s | %-16s | %-8s | %s\n", $1, substr($2,1,30), substr($3,1,26), $4, substr($5,1,16), $6, $7 }' | _nspage
+            echo "$tm_out" | awk -F'|' '
+                function trunc(s, maxw) {
+                    if (maxw > 0 && length(s) > maxw) return substr(s, 1, maxw - 2) ".."
+                    return s
+                }
+                function short_role(r) {
+                    if (r == "AUTHENTICATION_VS") return "AUTH_VS"
+                    if (r == "SERVICE")           return "SVC"
+                    if (r == "SERVICEGROUP")      return "SG"
+                    return r
+                }
+                function dashes(n,    s, i) {
+                    s = ""; for (i = 0; i < n; i++) s = s "-"
+                    return s
+                }
+                BEGIN {
+                    w1 = length("ROLE"); w2 = length("NAME"); w3 = length("PROFILE")
+                    w4 = length("EFFECTIVE TLS"); w5 = length("CIPHERS"); w6 = length("SNI/HSTS")
+                    w7 = length("SRC")
+                    max_n = 36; max_p = 32; max_c = 24
+                    nrows = 0
+                }
+                {
+                    nrows++
+                    r1[nrows] = short_role($1)
+                    r2[nrows] = trunc($2, max_n)
+                    r3[nrows] = trunc($3, max_p)
+                    r4[nrows] = $4
+                    r5[nrows] = trunc($5, max_c)
+                    r6[nrows] = $6
+                    r7[nrows] = $7
+                    if (length(r1[nrows]) > w1) w1 = length(r1[nrows])
+                    if (length(r2[nrows]) > w2) w2 = length(r2[nrows])
+                    if (length(r3[nrows]) > w3) w3 = length(r3[nrows])
+                    if (length(r4[nrows]) > w4) w4 = length(r4[nrows])
+                    if (length(r5[nrows]) > w5) w5 = length(r5[nrows])
+                    if (length(r6[nrows]) > w6) w6 = length(r6[nrows])
+                    if (length(r7[nrows]) > w7) w7 = length(r7[nrows])
+                }
+                END {
+                    fmt = sprintf("  %%-%ds | %%-%ds | %%-%ds | %%-%ds | %%-%ds | %%-%ds | %%s\n", w1, w2, w3, w4, w5, w6)
+                    printf fmt, "ROLE", "NAME", "PROFILE", "EFFECTIVE TLS", "CIPHERS", "SNI/HSTS", "SRC"
+                    tot = w1 + w2 + w3 + w4 + w5 + w6 + w7 + (6 * 3)
+                    printf "  %s\n", dashes(tot)
+                    for (i = 1; i <= nrows; i++) {
+                        printf fmt, r1[i], r2[i], r3[i], r4[i], r5[i], r6[i], r7[i]
+                    }
+                }
+            ' | _nspage
         else
             echo "  -> No SSL vServers, Services, or ServiceGroups matched."
         fi
@@ -3627,7 +3673,7 @@ _ns_ssl_tls_matrix() {
                 for (i=5; i<nt; i++) if (t[i]=="-cipherName") ciphers[ck] = ciphers[ck] (ciphers[ck]?",":"") t[i+1]
             }
             if (t[1]=="add" && (t[2]=="lb" || t[2]=="cs" || t[2]=="vpn" || t[2]=="authentication") && t[3]=="vserver" && nt >= 5) {
-                if (t[5]=="SSL" || t[5]=="SSL_BRIDGE") {
+                if (t[5]=="SSL" || t[5]=="SSL_BRIDGE" || t[5]=="SSL_TCP" || t[5]=="DTLS") {
                     obj[t[4]] = toupper(t[2]) "_VS"
                     if (ln ~ /-state[ \t]+DISABLED/) dis[t[4]] = 1
                 }
@@ -3695,6 +3741,7 @@ _ns_ssl_tls_matrix() {
                 weak = (s3=="ON" || t10=="ON" || t11=="ON") ? " [WEAK]" : ""
                 if (weak_only == 1 && weak == "") continue
                 flags = (p_sni["O:" o] ? p_sni["O:" o] : "") (p_hsts["O:" o] ? (p_sni["O:" o]?"/":"") p_hsts["O:" o] : "") (p_hsts["P:" prof] ? "/HSTS" : "")
+                sub(/^\//, "", flags)
                 if (flags=="") flags = "-"
                 printf "%s|%s|%s|%s%s|%s|%s|%s\n", role, o, prof, eff, weak, cip, flags, src
             }
