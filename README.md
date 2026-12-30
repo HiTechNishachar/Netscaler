@@ -4,7 +4,7 @@
 
 **Open any NetScaler support bundle, backup, or `ns.conf` on your FreeBSD analysis server and know what broke in 60 seconds—without digging through 50 folders by hand.**
 
-![Version](https://img.shields.io/badge/version-3.6-0ea5e9?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-3.6v7-0ea5e9?style=for-the-badge)
 ![Safety](https://img.shields.io/badge/customer%20files-100%25%20Read--Only-16a34a?style=for-the-badge)
 ![Auto-Detect](https://img.shields.io/badge/smart%20detector-Bundles%20%7C%20Backups%20%7C%20ns.conf-6366f1?style=for-the-badge)
 ![Tests](https://img.shields.io/badge/self--tests-160%2F160%20PASS-16a34a?style=for-the-badge)
