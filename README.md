@@ -51,11 +51,6 @@ Three things you should know right away:
 
 ---
 
-<!-- 1. In the top navigation links (line ~12), replace:
-     [Install & Access](#-quick-install--team-sharing) •
-     with: -->
-[Access & Sharing](#-access--team-sharing) •
-
 <!-- 2. Replace the entire "## ⚡ Quick Install & Team Sharing" section with the block below: -->
 
 ## 🔐 Access & Team Sharing
