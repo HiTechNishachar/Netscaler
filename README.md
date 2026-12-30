@@ -12,7 +12,7 @@
 <br>
 
 [What Is This?](#-what-is-this-in-30-seconds) •
-[Install & Access](#-quick-install--team-sharing) •
+[Access & Sharing](#-access--team-sharing) •
 [The Story: Every Command Explained](#-a-day-in-the-life-how-every-command-works-a-real-case-story) •
 [The Finale: `nsdeep`](#-the-finale-how-one-command-nsdeep-ties-the-whole-story-together) •
 [Common Issue Playbooks](#-real-world-issue-playbooks-the-8020-field-guide) •
@@ -51,41 +51,36 @@ Three things you should know right away:
 
 ---
 
-## ⚡ Quick Install & Team Sharing
+<!-- 1. In the top navigation links (line ~12), replace:
+     [Install & Access](#-quick-install--team-sharing) •
+     with: -->
+[Access & Sharing](#-access--team-sharing) •
 
-### 1. First-Time Install (Your FreeBSD Analysis Server / Linux)
-Paste this one-liner once into MobaXterm / PuTTY / Windows Terminal:
+<!-- 2. Replace the entire "## ⚡ Quick Install & Team Sharing" section with the block below: -->
 
-```bash
-T=$(mktemp -d /tmp/ns_init.XXXXXX) && \
-curl -fsSL https://github.com/HiTechNishachar/Netscaler/archive/refs/heads/main.tar.gz -o "$T/r.tar.gz" && \
-tar -xf "$T/r.tar.gz" -C "$T" && \
-mkdir -p ~/.ns_toolkit && \
-cp "$T"/Netscaler-main/ns_toolkit/bashrc_loader.sh ~/.bashrc && \
-cp "$T"/Netscaler-main/ns_toolkit/load_toolkit.sh "$T"/Netscaler-main/ns_toolkit/[0-9][0-9]_*.sh "$T"/Netscaler-main/ns_toolkit/ns_dryrun_test.sh ~/.ns_toolkit/ && \
-chmod 711 ~ && chmod -R go-w,a+rX ~/.ns_toolkit && chmod 600 ~/.bashrc && \
-rm -rf "$T" && source ~/.bashrc && nscheck
-```
+## 🔐 Access & Team Sharing
 
-### 2. Stay Updated in One Command (Pull-Only, Zero Tokens)
-```bash
-nsupdate                   # Pulls latest scripts from GitHub, validates syntax/LF/mktemp + anti-lockout before replacing, and reloads
-nsupdate --with-bashrc     # Also backs up and updates ~/.bashrc (chmod 600)
-```
+This toolkit is centrally hosted on the analysis server and operates in **default-restricted (allowlist-only)** mode. You do **not** need to clone or copy any files to use it—authorized colleagues load it directly from the maintainer's host directory and receive updates automatically.
 
-### 3. Share With Colleagues (Default-Restricted Allowlist Gate)
-As of `v3.5+`, the loader is **default-restricted**—only the toolkit owner and explicitly allowlisted colleagues can load or run commands, with automatic 100 KB rotating usage logs in `.usage_logs/`.
-1. **Owner authorizes a colleague** (permanent or timed):
-   ```bash
-   allow <colleague_username> 72h       # shortcut for: nsaccess allow <user> [perm|24h|72h|7d|<N>h|<N>m]
-   nsaccess status                      # check active allowlist & last 5 runs
-   nsaccess rm <colleague_username>     # revoke immediately (blocks even open shells!)
-   ```
-2. **Colleague adds one line** to their own `~/.bashrc` (zero files copied):
+### 1. Requesting Access (Team Members)
+1. **Ask the maintainer (`Brahma Datt`)** to add your server username to the allowlist (permanent or timed window).
+2. **Add one line** to your own `~/.bashrc` (zero files copied):
    ```bash
    source /home/CITRITE/<owner_username>/.ns_toolkit/load_toolkit.sh
    ```
-Every time you run `nsupdate`, your allowlisted colleagues get the update automatically on their next login (or via `nsreload`) while `.access_allow` and `.usage_logs/` stay preserved.
+3. **Reload your shell** (`source ~/.bashrc` or log back in) and verify with `nsusage`. Whenever the toolkit is updated, run `nsreload` (or open a new session) to pick up the latest version automatically.
+
+### 2. Managing Access & Updates (Maintainer Only)
+```bash
+# Authorize or revoke colleagues (re-checked on every command; blocks even open shells)
+allow <colleague_username> 72h       # shortcut for: nsaccess allow <user> [perm|24h|72h|7d|<N>h|<N>m]
+nsaccess status                      # view active allowlist & last 5 runs
+nsaccess rm <colleague_username>     # revoke immediately
+
+# Pull-only updates (validates syntax/LF/mktemp + anti-lockout before replacing; preserves .access_allow & .usage_logs/)
+nsupdate                             # update all modules from GitHub and reload
+nsupdate --with-bashrc               # also back up and update ~/.bashrc (chmod 600)
+```
 
 ---
 
