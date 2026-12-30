@@ -1,6 +1,6 @@
 # `ns_toolkit/` — NetScaler Analysis Toolkit (`v3.6`)
 
-![Version](https://img.shields.io/badge/version-3.6--v5-0ea5e9?style=flat-square)
+![Version](https://img.shields.io/badge/version-3.6--v7-0ea5e9?style=flat-square)
 ![Safety](https://img.shields.io/badge/customer%20files-100%25%20read--only-16a34a?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-FreeBSD%20%7C%20Linux-6366f1?style=flat-square)
 ![Tests](https://img.shields.io/badge/self--tests-160%2F160%20PASS-16a34a?style=flat-square)
@@ -302,37 +302,16 @@ nsreset -p nstrace1.cap && nsips -w <vip> && pcap-inject sslkeys.log nstrace1.ca
 
 ---
 
-## Install, Update, Team Sharing & Self-Tests
+## Access, Updates, Team Sharing & Self-Tests
 
-```bash
-# Owner one-time install:
-mkdir -p ~/.ns_toolkit
-cp bashrc_loader.sh ~/.bashrc
-cp load_toolkit.sh [0-9][0-9]_*.sh ns_dryrun_test.sh ~/.ns_toolkit/
-chmod 711 ~ && chmod -R go-w,a+rX ~/.ns_toolkit && chmod 600 ~/.bashrc
-source ~/.bashrc && nscheck
+This toolkit is centrally hosted on the analysis server in **default-restricted (allowlist-only)** mode. Team members do **not** clone or copy any files—authorized users source the loader directly and receive updates automatically.
 
-# Pull updates from GitHub (validates syntax/LF/mktemp + anti-lockout BEFORE replacing):
-nsupdate                   # or: nsupdate --with-bashrc
-nsreload -q                # reload modules in an open shell (alias: csh)
-
-# Team sharing (default-restricted; owner authorizes first, colleague adds 1 line — zero files copied):
-allow <colleague_username> 72h       # alias for: nsaccess allow <user> [perm|24h|72h|7d|<N>h|<N>m]
-nsaccess status                      # also: nsaccess rm <user> | open [hrs] | close | log
-# Colleague adds this single line to their ~/.bashrc:
-source /home/<owner_username>/.ns_toolkit/load_toolkit.sh
-
-# Clean up old toolkit backups & >24h /tmp/ns_* leftovers (dry-run by default; FreeBSD -mmin +1440 safe):
-nsclean                    # add -f to delete, --prune-logs to drop rotated logs >30d
-
-# Run the full 160-check self-test suite (quiet mode, safe on FreeBSD):
-nscheck
-timeout 180 bash ~/.ns_toolkit/ns_dryrun_test.sh ~/.ns_toolkit/load_toolkit.sh ~/ns_dryrun_report.txt </dev/null >/dev/null 2>&1
-echo "EXIT=$?"
-grep -nE '^\[(FAIL|SKIP)\]|DRY-RUN SUMMARY' ~/ns_dryrun_report.txt
-# Expected: EXIT=0 and DRY-RUN SUMMARY: PASS=160 | FAIL=0 | SKIP=0
-```
-
+### 1. Team Access (Authorized Colleagues)
+1. Ask the maintainer to add your server username to the allowlist.
+2. Add this single line to your `~/.bashrc` (zero files copied):
+   ```bash
+   source /home/CITRITE/<owner_username>/.ns_toolkit/load_toolkit.sh
+3. Run source ~/.bashrc (or nsreload -q after future updates).
 ---
 
 ## Which File Holds What?
