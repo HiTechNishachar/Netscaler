@@ -2,17 +2,18 @@
 
 > **Welcome!** If you have ever stared at `/upload/ftp/<case_number>` filled with six 500 MB `.tar.gz` archives, nested SDX folders inside SDX folders, cryptic `newnslog` counters, and an urgent customer waiting on a bridge—this toolkit was built for you.
 
-It is a **100% read-only, collision-proof** diagnostic and AI-ready reporting suite built for **FreeBSD 12.2+** and **Linux** support analysis servers. Whether today is your very first week in NetScaler Support or you are a seasoned Escalation Engineer, this guide walks you through everything step by step—like a teammate sitting right next to you.
+It is a **100% read-only, collision-proof** diagnostic and AI-ready reporting suite built for **FreeBSD 12.2+** and **Linux** support analysis servers. Whether today is your very first week in NetScaler Support or you are a seasoned Escalation Engineer, this guide walks you through every workflow step by step—like a teammate sitting right next to you.
+
+> **Access & Onboarding Note:** This toolkit is protected by a shared-server user allowlist and audit gate. If your terminal does not display the toolkit startup banner when you log in over SSH (or if commands print an access notice), contact a **Toolkit Owner / Maintainer** to have your username authorized and onboarded.
 
 ---
 
 ## Table of Contents
 
 1. [The Story: 2:00 AM on a Sev-1 Bridge (Why This Exists)](#1-the-story-200-am-on-a-sev-1-bridge-why-this-exists)
-2. [First-Time Setup (3 Minutes, Copy-Paste)](#2-first-time-setup-3-minutes-copy-paste)
-3. [Your First 60 Seconds on Any Case (The Beginner's Golden Path)](#3-your-first-60-seconds-on-any-case-the-beginners-golden-path)
-4. [Understanding the Universal Picker (How Menus Work)](#4-understanding-the-universal-picker-how-menus-work)
-5. [Real-World Scenario Playbooks (Step-by-Step Use Cases)](#5-real-world-scenario-playbooks-step-by-step-use-cases)
+2. [Your First 60 Seconds on Any Case (The Beginner's Golden Path)](#2-your-first-60-seconds-on-any-case-the-beginners-golden-path)
+3. [Understanding the Universal Picker (How Menus Work)](#3-understanding-the-universal-picker-how-menus-work)
+4. [Real-World Scenario Playbooks (Step-by-Step Use Cases)](#4-real-world-scenario-playbooks-step-by-step-use-cases)
    * [Scenario A: The Multi-SDX + Hosted VPX Monster Case](#scenario-a-the-multi-sdx--hosted-vpx-monster-case)
    * [Scenario B: "Everything Failed Over at 14:02!" (HA Split-Brain / Crash)](#scenario-b-everything-failed-over-at-1402-ha-split-brain--crash)
    * [Scenario C: "Users Can't Launch Citrix Desktops!" (Gateway / StoreFront / STA / nFactor)](#scenario-c-users-cant-launch-citrix-desktops-gateway--storefront--sta--nfactor)
@@ -20,15 +21,14 @@ It is a **100% read-only, collision-proof** diagnostic and AI-ready reporting su
    * [Scenario E: NetScaler Console (ADM) or Agent Telemetry / DB Issues](#scenario-e-netscaler-console-adm-or-agent-telemetry--db-issues)
    * [Scenario F: "Why Did NetScaler Reset My TCP Connection?" (PCAP & RST Codes)](#scenario-f-why-did-netscaler-reset-my-tcp-connection-pcap--rst-codes)
    * [Scenario G: Preparing Reports for Gemini / AI (Under the 10-File Limit & Redacted)](#scenario-g-preparing-reports-for-gemini--ai-under-the-10-file-limit--redacted)
-6. [Complete Command & Every-Flag Dictionary (Explained Simply)](#6-complete-command--every-flag-dictionary-explained-simply)
-   * [6.1 Case Navigation, Extraction, Master Triage & AI Consolidation](#61-case-navigation-extraction-master-triage--ai-consolidation)
-   * [6.2 NetScaler ADC, BLX, Config Audit & Gateway Commands](#62-netscaler-adc-blx-config-audit--gateway-commands)
-   * [6.3 SDX (SVM + XenServer Dom0) & NetScaler Console / Agent Commands](#63-sdx-svm--xenserver-dom0--netscaler-console--agent-commands)
-   * [6.4 PCAP, Log Search, Redaction & Shell Helpers](#64-pcap-log-search-redaction--shell-helpers)
-   * [6.5 Toolkit Admin, Self-Checks & Shared-Server Access Control](#65-toolkit-admin-self-checks--shared-server-access-control)
-7. [What Gets Created? (Tour of the `<CASE>_triage/` Folder)](#7-what-gets-created-tour-of-the-case_triage-folder)
-8. [Safety Net: Why You Cannot Break Customer Data](#8-safety-net-why-you-cannot-break-customer-data)
-9. [Repository File Map & Running the 166-Check Self-Test](#9-repository-file-map--running-the-166-check-self-test)
+5. [Complete Command & Every-Flag Dictionary (Explained Simply)](#5-complete-command--every-flag-dictionary-explained-simply)
+   * [5.1 Case Navigation, Extraction, Master Triage & AI Consolidation](#51-case-navigation-extraction-master-triage--ai-consolidation)
+   * [5.2 NetScaler ADC, BLX, Config Audit & Gateway Commands](#52-netscaler-adc-blx-config-audit--gateway-commands)
+   * [5.3 SDX (SVM + XenServer Dom0) & NetScaler Console / Agent Commands](#53-sdx-svm--xenserver-dom0--netscaler-console--agent-commands)
+   * [5.4 PCAP, Log Search, Redaction & Shell Helpers](#54-pcap-log-search-redaction--shell-helpers)
+   * [5.5 Help, Reloading & Maintainer Utilities](#55-help-reloading--maintainer-utilities)
+6. [What Gets Created? (Tour of the `<CASE>_triage/` Folder)](#6-what-gets-created-tour-of-the-case_triage-folder)
+7. [Safety Net: Why You Cannot Break Customer Data](#7-safety-net-why-you-cannot-break-customer-data)
 
 ---
 
@@ -37,11 +37,13 @@ It is a **100% read-only, collision-proof** diagnostic and AI-ready reporting su
 Picture a classic Friday night case—let's call it **Case `101973297`**.
 
 A banking customer uploads **six** support bundles totaling **2.6 GB**:
+
 * Two older SDX appliance snapshots taken at `19:17` (`SDX_10.200.150.14_...` and `SDX_10.200.150.16_...`)
 * Two newer SDX appliance snapshots taken at `19:24` and `19:33`
 * Two standalone VPX HA pair bundles (`support_primary.tgz` for `.65` and `support_secondary.tgz` for `.66`)
 
 ### What used to go wrong (the old manual way):
+
 1. **The Extraction Trap:** You ran a standard `tar -xzf` or server `extract` on the two SDX files. Because *every* SDX bundle unpacks into a folder literally named `SDX/`, the second archive overwrote and mixed its files straight into the first one!
 2. **The Russian-Doll Problem:** Opening `SDX/` didn't even give you logs—it gave you *more* compressed files: `Management_Service_*.tar.gz` (the SVM), `xen_*.tar.bz2` (XenServer Dom0), and `ns_*.tgz` (abbreviated hosted VPX bundles).
 3. **The Bigfoot Ghost:** Meanwhile, the analysis server's background **Bigfoot** auto-extractor woke up and started unpacking those inner files on its own—creating bizarre double-nested `SDX/SDX/Management_Service_*` folders while you were still typing.
@@ -49,13 +51,15 @@ A banking customer uploads **six** support bundles totaling **2.6 GB**:
 5. **The AI Upload Wall:** When you finally generated clean text reports for every node, you ended up with **28 separate `.txt` files**—and Gemini / AI tools refused to accept more than **10 files at once**.
 
 ### What happens now with `v3.6-v9`:
-You log into the server and type **one command**:
+
+Once onboarded, you log into the server and type **one command**:
 
 ```bash
 nsgo 101973297
 ```
 
 Here is what the toolkit quietly does for you over the next ~60 seconds:
+
 1. **Jumps** straight into `/upload/ftp/101973297`.
 2. **Checks free disk space** and inspects every archive for unsafe paths.
 3. **Smart-extracts** each outer archive into its own isolated folder, sees which inner archives Bigfoot already unpacked (and skips them so zero work is duplicated!), unwraps any remaining inner SVM, XenServer Dom0, and hosted VPX archives cleanly without `SDX/SDX/` double-nesting, and **automatically skips the two older `19:17` snapshots** so you only analyze fresh data.
@@ -69,40 +73,9 @@ Customer archives touched or modified? **Zero.** Stress level? **Zero.**
 
 ---
 
-## 2. First-Time Setup (3 Minutes, Copy-Paste)
+## 2. Your First 60 Seconds on Any Case (The Beginner's Golden Path)
 
-Log into your FreeBSD or Linux analysis server over SSH and run these four steps once:
-
-```bash
-# Step 1: Create your toolkit directory and shared audit-log folder
-mkdir -p ~/.ns_toolkit ~/.ns_toolkit/.usage_logs
-
-# Step 2: Extract the toolkit zip into ~/.ns_toolkit
-unzip -o ns_toolkit_complete_v3.6-v9.zip -d ~/.ns_toolkit
-
-# Step 3: Lock down safe permissions (required on shared servers)
-chmod -R go-w,a+rX ~/.ns_toolkit
-chmod 1733 ~/.ns_toolkit/.usage_logs
-
-# Step 4: Load it now (and optionally auto-load it every time you SSH in)
-source ~/.ns_toolkit/load_toolkit.sh
-nscheck
-```
-
-If you want the toolkit to load automatically every time you open an SSH session, run this **once**:
-
-```bash
-grep -q "ns_toolkit/load_toolkit.sh" ~/.bashrc 2>/dev/null || cat ~/.ns_toolkit/bashrc_loader.sh >> ~/.bashrc
-```
-
-> **How do I know it worked?**
-> Right after `source ~/.ns_toolkit/load_toolkit.sh`, you will see a clean startup banner showing the quick-command grid, and `nscheck` will print green `[OK]` checks across all 8 modules.
-
----
-
-## 3. Your First 60 Seconds on Any Case (The Beginner's Golden Path)
-
-You only ever need to remember **two ways** to work a case: **Express Mode** (1 command) or **Interactive Mode** (you pick step-by-step from menus).
+Once your account is authorized and the startup banner appears on login, you only ever need to remember **two ways** to work a case: **Express Mode** (1 command) or **Interactive Mode** (you pick step-by-step from menus).
 
 ### Way 1: Express Mode ("Do Everything Smartly for Me")
 
@@ -130,7 +103,7 @@ nsmerge             # 6. Popup menu: pack reports into <=10 files inside consoli
 
 ---
 
-## 4. Understanding the Universal Picker (How Menus Work)
+## 3. Understanding the Universal Picker (How Menus Work)
 
 Whenever you run `nsunpack`, `nsdeep`, or `nsmerge` without telling it which specific bundle to use, the toolkit shows a numbered popup menu like this:
 
@@ -149,6 +122,7 @@ Whenever you run `nsunpack`, `nsdeep`, or `nsmerge` without telling it which spe
 ```
 
 ### What Do Those Badges Mean?
+
 * **`[OLDER SNAPSHOT]`:** The customer uploaded two bundles from the *same* appliance IP at different times. This one is older.
 * **`[ADC-ABBR]`:** An abbreviated VPX support bundle found *inside* an SDX bundle, and there is **no** separate full bundle for this IP—so you probably **do** want to scan it!
 * **`[ABBR-DUP of <IP>]`:** An abbreviated VPX bundle inside an SDX archive, **but** the customer *also* uploaded a full `support_*` bundle for that exact same IP (`[7]`). Scanning both would be redundant!
@@ -171,9 +145,10 @@ Whenever you run `nsunpack`, `nsdeep`, or `nsmerge` without telling it which spe
 
 ---
 
-## 5. Real-World Scenario Playbooks (Step-by-Step Use Cases)
+## 4. Real-World Scenario Playbooks (Step-by-Step Use Cases)
 
 ### Scenario A: The Multi-SDX + Hosted VPX Monster Case
+
 **Situation:** Customer uploaded two SDX `.tar.gz` bundles and two standalone VPX `.tgz` bundles. Bigfoot already partially unpacked one of the SDX folders into `SDX/SDX/Management_Service_*`.
 
 ```bash
@@ -194,9 +169,8 @@ mpsinv              # Lists physical hardware, XenServer Dom0 version, and all h
 mpslg "error|fail"  # Searches across both SVM and Dom0 logs in one sweep
 ```
 
----
-
 ### Scenario B: "Everything Failed Over at 14:02!" (HA Split-Brain / Crash)
+
 **Situation:** Customer had an unexpected HA failover on Dec 24 around `14:02` and uploaded Primary (`collector_P_*`) and Secondary (`collector_S_*`) ADC bundles.
 
 ```bash
@@ -205,9 +179,11 @@ cs 102004411
 nsunpack -a
 nsdeep -a -t "Dec 24 14:0" -c
 ```
+
 Now check `00_cross_bundle_match.txt` (or `00_CASE_OVERVIEW.txt` in `consolidated/`) first—it immediately tells you if clocks were skewed between Primary and Secondary, if `ns.conf` drifted, or if RPC `-secure` settings mismatched.
 
 Want to investigate interactively inside Primary?
+
 ```bash
 nsnode 1            # Hop into Primary ADC bundle
 rec                 # Start recording everything you find into 06_session_rec.txt!
@@ -220,9 +196,8 @@ stoprec             # Stop recording
 nsmerge -c          # Re-pack consolidated/ so your new 06_session_rec.txt is included!
 ```
 
----
-
 ### Scenario C: "Users Can't Launch Citrix Desktops!" (Gateway / StoreFront / STA / nFactor)
+
 **Situation:** Users authenticate to NetScaler Gateway, see their icons (or fail mid-login), and ICA/HDX launches fail.
 
 ```bash
@@ -233,6 +208,7 @@ nsnode 1            # Jump into the Gateway ADC bundle
 # 1. Run the dedicated Gateway & CVAD analyzer
 nsgw
 ```
+
 `nsgw` automatically maps every `vpn vserver`, authentication/nFactor flow, SAML/LDAP/RADIUS server, StoreFront receiver profile, STA server health/ticket failure, session policy expression, and HDX/EDT drop counter!
 
 ```bash
@@ -244,9 +220,8 @@ nssec               # aaad.debug / ns.log auth failures, EPA, SAML, LDAP errors
 nsssl               # Expired certs, broken intermediate chains, weak TLS bindings
 ```
 
----
-
 ### Scenario D: Pre-Upgrade Health Check or Standalone `ns.conf` Review
+
 **Situation:** Customer didn't even upload a full collector bundle—they just attached `ns.conf` (or a `BACKUP_FULL.tgz`) and asked: *"Are we safe to upgrade from 13.1 to 14.1?"*
 
 Yes! The toolkit detects standalone `ns.conf` files (`NSCONF`) and backup archives (`BACKUP_FULL` / `BACKUP_BASIC`) natively:
@@ -263,9 +238,8 @@ nsaudit --bindings
 nsdeep -q -c
 ```
 
----
-
 ### Scenario E: NetScaler Console (ADM) or Agent Telemetry / DB Issues
+
 **Situation:** Customer uploaded a `NetScaler_Console_*.tar.gz` bundle (which contains `.mps`, `.provisioning`, and `.stylebooks` sibling folders) or an Agent bundle.
 
 ```bash
@@ -280,9 +254,8 @@ mpstelem --meta     # Cloud agent registration, telemetry upload status & callho
 mpsdb               # Inspect offline MPS database CSV tables and schema errors
 ```
 
----
-
 ### Scenario F: "Why Did NetScaler Reset My TCP Connection?" (PCAP & RST Codes)
+
 **Situation:** You see a mysterious NetScaler TCP `RST` packet in Wireshark with Window Size `9807` (or `0x264f`), or you have a `.cap` trace inside `var/nstrace/`.
 
 ```bash
@@ -299,15 +272,15 @@ pcap-conv var/nstrace/nstrace1.cap      # Top TCP conversations
 pcap-http var/nstrace/nstrace1.cap      # Extract HTTP requests as clean CSV
 ```
 
----
-
 ### Scenario G: Preparing Reports for Gemini / AI (Under the 10-File Limit & Redacted)
+
 **Situation:** You scanned 12 bundles in a mega-case (producing ~55 `.txt` files), some logs are huge, and you also need a **customer-redacted** copy (no real IPs, passwords, or JWTs) to share externally.
 
 ```bash
 # Run nsmerge with Latest filter, Slim mode (skips raw 02_show_triage dumps), and Redaction:
 nsmerge -L --slim --redact
 ```
+
 * If `<= 9` latest nodes remain, `nsmerge` creates **1 file per bundle + `00_CASE_OVERVIEW.txt`** (`<= 10` files total).
 * If `>= 10` nodes remain, `nsmerge -a` / `-L` **automatically switches to Role-Grouped mode** (`00_CASE_OVERVIEW.txt` + `ALL_SDX.txt` + `ALL_ADC.txt` + `ALL_MPS.txt` = **4 files total**!) so you *never* exceed the 10-file upload cap.
 * Every file in `consolidated/` gets a **2-level exact line-numbered Table of Contents** (so Gemini can jump straight to `Line 4120 | >>> SECTION: KNOWN ESCALATION FINGERPRINTS`) plus an **AI Case Manifest** at the top of `00_CASE_OVERVIEW.txt`.
@@ -315,21 +288,20 @@ nsmerge -L --slim --redact
 
 ---
 
-## 6. Complete Command & Every-Flag Dictionary (Explained Simply)
+## 5. Complete Command & Every-Flag Dictionary (Explained Simply)
 
 > **Convention:** Brackets `[like this]` mean optional. `<like this>` means replace with your own value (like a case number or filename).
 
----
-
-### 6.1 Case Navigation, Extraction, Master Triage & AI Consolidation
+### 5.1 Case Navigation, Extraction, Master Triage & AI Consolidation
 
 #### `cs <case_number>`
+
 Jumps straight to `/upload/ftp/<case_number>`.
+
 * Example: `cs 101973297`
 
----
-
 #### `nsgo [case_num_or_dir] [flags]`
+
 **The 1-Command Express Pipeline.** Jumps to the case folder, unpacks archives, runs parallel `nsdeep` triage, and runs `nsmerge` consolidation.
 
 | Flag | Plain-English Meaning |
@@ -345,9 +317,8 @@ Jumps straight to `/upload/ftp/<case_number>`.
 | `--no-merge` | Skip the final `nsmerge` step (only unpack and run `nsdeep`). |
 | `-h`, `--help` | Show usage help and examples. |
 
----
-
 #### `nsunpack [archive] [dest_dir] [flags]` *(Alias: `nsextract`)*
+
 **Collision-Proof, Bigfoot-Aware 2-Layer Archive Extractor.** Checks disk space, rejects path traversal (`../`), shows a live `pv` progress bar, unwraps inner SDX/VPX tarballs without `SDX/SDX/` double-nesting, and skips inner folders Bigfoot already extracted.
 
 | Flag | Plain-English Meaning |
@@ -361,10 +332,10 @@ Jumps straight to `/upload/ftp/<case_number>`.
 | `--no-nested` | Layer-1 only: extract the outer archive, do **not** unwrap inner SDX SVM / Dom0 / hosted VPX archives. |
 | `-h`, `--help` | Show usage help and examples. |
 
----
-
 #### `nsdeep [flags]`
+
 **Master WinSCP Dossier Engine.** Works in two places:
+
 * **Inside a bundle folder:** Runs immediately on that single bundle with zero prompts.
 * **At a case root (`/upload/ftp/<case>`):** Discovers all extracted bundles (including Bigfoot depth-3 SDX SVMs, hosted `SDX/collector_*` VPXs, backups, and standalone `ns.conf` files) and opens the interactive picker (unless `-a` or `-L` is passed).
 
@@ -380,9 +351,8 @@ Jumps straight to `/upload/ftp/<case_number>`.
 | `-t "<pattern>"`, `--time "<pattern>"` | Append a cross-log incident time slice matching `<pattern>` (regex/timestamp like `'Dec 24 12:0[0-5]'`) to `04_recent_logs.txt`. |
 | `-h`, `--help` | Show usage help and examples. |
 
----
-
 #### `nsmerge [triage_dir] [flags]`
+
 **AI & Gemini Report Consolidator.** Merges per-bundle `01_`..`07_` files into `<CASE>_triage/consolidated/` with an **AI Case Manifest**, **2-level exact line-numbered TOC**, and token estimates—leaving original files 100% untouched.
 
 | Flag | Plain-English Meaning |
@@ -398,9 +368,8 @@ Jumps straight to `/upload/ftp/<case_number>`.
 | `-c`, `--clean` | Remove any older `*.txt` files inside `consolidated/` before writing fresh ones (automatic with `-a` and `-L`). |
 | `-h`, `--help` | Show usage help and examples. |
 
----
-
 #### `nsnode [target]` *(Alias: `nsjump`)*
+
 **2-Keystroke Folder Jumper.** Stop typing `cd SDX_10.200.150.14_.../SDX/SDX/Management_Service_...`!
 
 | Argument | Plain-English Meaning |
@@ -410,24 +379,23 @@ Jumps straight to `/upload/ftp/<case_number>`.
 | `R` / `T` / `C` | Jump straight to **R**oot (`nsnode R`), **T**riage folder (`nsnode T`), or **C**onsolidated folder (`nsnode C`). |
 | `-h`, `--help` | Show usage help. |
 
----
-
 #### `nsctx` / `rec` / `stoprec`
+
 * **`nsctx`**: Prints what bundle you are currently standing inside (`ADC`, `SDX`, `ADM`, `ADM_AGENT`, `BLX`, `BACKUP_FULL`, `BACKUP_BASIC`, or `NSCONF`), its linked SVM/Dom0 or Console sibling paths, `ns.conf` location, and triage output path.
 * **`rec`**: Starts recording every manual command you type and its clean, ANSI-stripped output into `06_session_rec.txt` inside the active bundle's triage folder. Automatically stops after 2 hours of inactivity, or when you `cd` out of that bundle (even if you `cd` from an SDX parent into a nested VPX!).
 * **`stoprec`**: Stops an active `rec` session immediately.
 
 ---
 
-### 6.2 NetScaler ADC, BLX, Config Audit & Gateway Commands
+### 5.2 NetScaler ADC, BLX, Config Audit & Gateway Commands
 
 #### `nstriage [-q]` & `nsfp [--scorecard]`
+
 * **`nstriage`**: Runs the single-node executive health report right in your terminal (paged automatically if longer than 500 lines). Add **`-q`** / **`--quick`** for fast mode (active + `.0` logs only).
 * **`nsfp`**: Scans the active bundle for **known escalation bug fingerprints (`B1`–`B15`)** and hidden diagnostic gems. Add **`--scorecard`** for a compact pass/hit summary table.
 
----
-
 #### `nsaudit [flags]`
+
 **Deep `ns.conf` Configuration Auditor.** Works inside ADC, BLX, Backups, or on a standalone `ns.conf` file. Distinguishes **active/reachable** policies from orphaned/bypassed policies so you don't chase false alarms!
 
 | Flag | Plain-English Meaning |
@@ -442,14 +410,12 @@ Jumps straight to `/upload/ftp/<case_number>`.
 | `--backup` | Validate backup archive completeness (`nsbackup.txt`, SSL keys/certs presence, license files). |
 | `-h`, `--help` | Show usage help. |
 
----
-
 #### `nsgw`
+
 **NetScaler Gateway, StoreFront, STA, AAA & CVAD Triage.** No flags required (supports `-h`). Maps Gateway vservers, session policies, STA ticket errors, StoreFront probes, nFactor auth chains, and HDX/ICA drops.
 
----
-
 #### `nsshow [filter | flags]`
+
 **Offline `showcmds.txt` & Heavy Diagnostics Reader.**
 
 | Argument / Flag | Plain-English Meaning |
@@ -463,9 +429,8 @@ Jumps straight to `/upload/ftp/<case_number>`.
 | `-imall` | Deep hardware/interface/media diagnostics summary. |
 | `-h`, `--help` | Show usage help. |
 
----
-
 #### `nsperf [filter | flags]`
+
 **Offline `newnslog` (`nsconmsg`) Performance & Drop Analyzer.**
 
 | Argument / Flag | Plain-English Meaning |
@@ -477,9 +442,8 @@ Jumps straight to `/upload/ftp/<case_number>`.
 | `-hc` | Focus strictly on high-signal nonzero **error / drop / failure** health counters (`err_*`, `*drop*`, `*fail*`). |
 | `-h`, `--help` | Show usage help. |
 
----
-
 #### Focused Single-Domain ADC Commands
+
 * **`nsha`**: HA state history, heartbeat loss on interfaces, config sync failures, propagation timeouts.
 * **`nsboot`**: Appliance boot history, FreeBSD/kernel messages, watchdog resets, unexpected power cycles.
 * **`nscrashes`**: Scans `var/core/`, `var/crash/`, `ns.log*`, and `messages*` for `NSPPE` core dumps, stack traces, and crash timestamps.
@@ -489,9 +453,8 @@ Jumps straight to `/upload/ftp/<case_number>`.
 * **`nsnet`**: NSIP/SNIP/VIP table, VLANs, NSVLAN, PBRs, routes, ARP/ND, LACP channels, and LLDP neighbors.
 * **`nsdiff`**: Interactive popup menu to diff two `ns.conf` files (Saved vs. Running inside one bundle, or Node A vs. Node B across two bundles in a case).
 
----
-
 #### `lcsh [topic]`
+
 **Live NetScaler 14.1 Troubleshooting Cheat Sheet.** Need a command to paste into a customer's live SSH session during a call?
 
 | Topic | What Cheat-Sheet Commands It Prints |
@@ -508,7 +471,7 @@ Jumps straight to `/upload/ftp/<case_number>`.
 
 ---
 
-### 6.3 SDX (SVM + XenServer Dom0) & NetScaler Console / Agent Commands
+### 5.3 SDX (SVM + XenServer Dom0) & NetScaler Console / Agent Commands
 
 | Command & Flags | Plain-English Meaning |
 | :--- | :--- |
@@ -522,7 +485,7 @@ Jumps straight to `/upload/ftp/<case_number>`.
 
 ---
 
-### 6.4 PCAP, Log Search, Redaction & Shell Helpers
+### 5.4 PCAP, Log Search, Redaction & Shell Helpers
 
 | Command & Flags | Plain-English Meaning |
 | :--- | :--- |
@@ -543,20 +506,19 @@ Jumps straight to `/upload/ftp/<case_number>`.
 
 ---
 
-### 6.5 Toolkit Admin, Self-Checks & Shared-Server Access Control
+### 5.5 Help, Reloading & Maintainer Utilities
 
 | Command & Flags | Plain-English Meaning |
 | :--- | :--- |
 | **`nsusage [topic]`** | Interactive manual. Topics: `workflow`, `triage` (aliases: `unpack`, `merge`, `go`, `node`, `jump`), `adc`, `mps`, `logs`, `pcap`, `admin`, `all`, `-h`. |
-| **`nscheck`** | Validates `bash -n` syntax, LF-only endings, **zero raw control bytes (`0x07`/`0x1b`/`0x0d`)**, zero broken `\` lines, and FreeBSD-safe `mktemp` templates across all toolkit scripts. |
-| **`nsreload [-q]`** *(Alias: `csh`)* | Reloads all toolkit scripts in your current shell. Pass **`-q`** / **`--quiet`** to hide the startup banner. |
-| **`nsupdate [-b <branch>] [--with-bashrc]`** | *(Owner-only)* Pulls updates from GitHub, runs `nscheck` + anti-lockout verification *before* swapping files, preserves `.access_allow`/`.owners`/`.usage_logs/`, fixes permissions, and reloads. `-b` picks a Git branch; `--with-bashrc` refreshes `~/.bashrc`. |
-| **`nsaccess <action>`** | *(Owner-only)* Shared-server access gate: `allow <user>`, `rm <user>`, `open` (allow all server users), `close` (allowlist only), `status`, `log` (view audit trail). |
-| **`nsclean [-f] [--prune-logs]`** | Safely cleans old toolkit update backups and scratch files (never touches customer case files!). `-f` skips confirmation; `--prune-logs` trims old `.usage_logs` entries. |
+| **`nsreload [-q]`** *(Alias: `csh`)* | Reloads the active toolkit session in your current shell. Pass **`-q`** / **`--quiet`** to hide the startup banner. |
+| **`nscheck`** | Runs an automated health and syntax check on the active toolkit session. |
+| **`nsclean [-f]`** | Safely cleans temporary scratch files (never touches customer case files!). `-f` skips confirmation. |
+| **`nsupdate` / `nsaccess`** | *(Restricted to Toolkit Owners)* Protected maintainer commands for applying verified updates and managing authorized server users. |
 
 ---
 
-## 7. What Gets Created? (Tour of the `<CASE>_triage/` Folder)
+## 6. What Gets Created? (Tour of the `<CASE>_triage/` Folder)
 
 Everything the toolkit generates goes into **one single folder** inside your case directory—`<CASE_NUM>_triage/`—so you only drag **one folder** across WinSCP:
 
@@ -595,7 +557,7 @@ Everything the toolkit generates goes into **one single folder** inside your cas
 
 ---
 
-## 8. Safety Net: Why You Cannot Break Customer Data
+## 7. Safety Net: Why You Cannot Break Customer Data
 
 When you are brand new on a shared production analysis server, your biggest fear is accidentally overwriting or deleting customer evidence. Here are the **four hard guardrails** built into every function:
 
@@ -603,39 +565,3 @@ When you are brand new on a shared production analysis server, your biggest fear
 2. **Collision & Bigfoot Peacekeeping:** `nsunpack` isolates outer archives into `<archive_stem>/` (peeking the first entry so single-folder ADC/Console archives don't double-nest), flattens inner `SDX/` prefixes so `SDX/SDX/` never happens, and checks before every Layer-2 extraction whether Bigfoot already unpacked that folder.
 3. **Path-Traversal Armor & Disk Pre-Flight:** `nsunpack` scans archive headers first (aborting immediately on `../` or leading `/` entries), extracts without `tar -P`, and checks `df -Pk` free disk space before unpacking huge multi-gigabyte bundles.
 4. **Clean `Ctrl+C` Interrupts:** Changed your mind mid-run? Pressing `Ctrl+C` during `nsunpack`, `nsdeep -j`, or `nsmerge` cleanly stops background spinners and worker subshells, removes `/tmp/ns_*` scratch files, and cleans up internal helper functions before returning your prompt.
-
----
-
-## 9. Repository File Map & Running the 166-Check Self-Test
-
-### Architecture at a Glance
-
-| File | What Lives Inside |
-| :--- | :--- |
-| `load_toolkit.sh` | Entry loader, startup banner, `nscheck` byte/syntax validator, `nsreload` (`csh`), `nsupdate`, and multi-user access gate. |
-| `bashrc_loader.sh` | Lightweight snippet for `~/.bashrc` to auto-load the toolkit on interactive SSH login. |
-| `00_core.sh` | 8-way bundle detector, Bigfoot depth-3 SDX/VPX discovery, universal picker (`_ns_parse_pick`), snapshot classifier, `nsunpack`, `nsnode`, `_ns_zcat` (`.gz`/`.bz2`/`.xz`), `rec`, `nsredact` / `_ns_redact_batch`, `nsclean`, `nsaccess`, and tab completions. |
-| `10_adc_tools.sh` | ADC/BLX tools (`nsha`, `nsboot`, `nscrashes`, `nssec`, `nsssl`, `nslic`, `nsnet`, `nslg`, `nsshow`, `nsperf`, `nsreset`, `nsdiff`, PCAP helpers, and `lcsh` 14.1 cheat sheet). |
-| `15_config_audit.sh` | `nsaudit` deep `ns.conf` analyzer (active vs. bypassed policies, partitions, `--upgrade`, `--bindings`, `--aaa`, `--backup`, CTX214033 checks). |
-| `18_gw_cvad.sh` | `nsgw` Gateway, StoreFront, STA, AAA, nFactor, and CVAD/HDX offline triage engine. |
-| `20_mps_tools.sh` | SDX (SVM + Dom0) & NetScaler Console/Agent tools (`mpshealth`, `mpsinv`, `mpsdb`, `mpstelem`, `mpslic`, `mpslg`, and `nsmatch` true HA-peer & clock correlator). |
-| `30_triage_engine.sh` | `nstriage`, `nsfp`, `nsdeep` (parallel `-j`, `-L`, `-u`, incremental `00_CASE_SUMMARY`), `nsmerge` (2-level TOC, AI Manifest, `--slim`, `--redact`), and `nsgo`. |
-| `90_help.sh` | Interactive topic-indexed manual (`nsusage`). |
-| `ns_dryrun_test.sh` | Self-contained **166-assertion** offline regression suite building synthetic ADC, SDX, Dom0, Bigfoot, Console, Agent, BLX, Backup, and `ns.conf` fixtures in `/tmp`. |
-| `.gitignore` | Keeps `.access_allow`, `.owners`, `.usage_logs/`, backups, and `ns_dryrun_*.txt` out of Git commits. |
-
-### Run the Full 166-Check Verification Suite Anytime
-
-After deploying or updating the toolkit on FreeBSD 12.2 or Linux, you can verify every single feature end-to-end in ~2 minutes:
-
-```bash
-timeout 240 bash ~/.ns_toolkit/ns_dryrun_test.sh ~/.ns_toolkit/load_toolkit.sh ~/ns_dryrun_report.txt </dev/null >/dev/null 2>&1
-echo "EXIT=$?"
-grep -nE '^\[(FAIL|SKIP)\]|DRY-RUN SUMMARY' ~/ns_dryrun_report.txt
-```
-
-Expected output:
-```text
-EXIT=0
-DRY-RUN SUMMARY: PASS=166 | FAIL=0 | SKIP=0
-```
